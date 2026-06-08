@@ -51,3 +51,4 @@ htmlcov/
 /symbolr.egg-info/
 
 research_journal/
+.gitignore
