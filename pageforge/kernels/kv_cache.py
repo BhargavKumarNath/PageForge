@@ -262,11 +262,19 @@ def scatter_kv_layers_fused(
     if head_dim != pool_head_dim or n_cols != n_layers * n_heads:
         return False
     for t in (*keys, *values):
-        if t.shape != k0.shape or t.stride() != k0.stride() or t.stride(3) != 1 or t.dtype != pool_k.dtype or not t.is_cuda:
+        if (
+            t.shape != k0.shape
+            or t.stride() != k0.stride()
+            or t.stride(3) != 1
+            or t.dtype != pool_k.dtype
+            or not t.is_cuda
+        ):
             return False
     stride_h, stride_t = k0.stride(1), k0.stride(2)
     vector = (
-        head_dim % 8 == 0 and stride_h % 8 == 0 and stride_t % 8 == 0
+        head_dim % 8 == 0
+        and stride_h % 8 == 0
+        and stride_t % 8 == 0
         and all(t.data_ptr() % 16 == 0 for t in (*keys, *values))
     )
     scale = 8 if vector else 1

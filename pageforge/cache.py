@@ -165,8 +165,12 @@ class PagedKVCache(DynamicCache):
         ):
             return
         for layer_idx, (k, v) in enumerate(pending):
-            scatter_kv_layer(k[0].transpose(0, 1).contiguous(), self._step_pages, self.pool.pool_k, past_len, layer_idx * g.n_heads)
-            scatter_kv_layer(v[0].transpose(0, 1).contiguous(), self._step_pages, self.pool.pool_v, past_len, layer_idx * g.n_heads)
+            scatter_kv_layer(
+                k[0].transpose(0, 1).contiguous(), self._step_pages, self.pool.pool_k, past_len, layer_idx * g.n_heads
+            )
+            scatter_kv_layer(
+                v[0].transpose(0, 1).contiguous(), self._step_pages, self.pool.pool_v, past_len, layer_idx * g.n_heads
+            )
 
     # -- lifecycle ------------------------------------------------------------
 
