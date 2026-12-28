@@ -1,11 +1,23 @@
-[package]
-name = "pageforge-rs"
-description = "Transactional page allocator for PageForge's paged KV-cache"
+[workspace]
+members = ["sim"]
+# Plain `cargo test`, `clippy` and `fmt` cover both crates.
+default-members = [".", "sim"]
+
+[workspace.package]
 version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 publish = false
+
+[package]
+name = "pageforge-rs"
+description = "Transactional page allocator for PageForge's paged KV-cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [lib]
 name = "_pageforge"
@@ -19,6 +31,10 @@ python = ["dep:pyo3"]
 
 [dependencies]
 pyo3 = { version = "0.25", optional = true, features = ["extension-module", "abi3-py312"] }
+
+[dev-dependencies]
+proptest = "1.12"
+proptest-state-machine = "0.9"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
