@@ -37,14 +37,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
       # Builds the Rust extension from the workspace. --locked fails if uv.lock is stale.
       - run: uv sync --locked --extra cpu
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
-      - run: uv run --no-sync pytest
+      - name: Tests (GPU tests are reported as not run)
+        run: uv run --no-sync pytest
+      # Informational here: a pull request may change GPU code before anyone has run it on the GPU.
+      # release.yml runs the same check with --require.
+      - name: GPU attestation
+        run: |
+          state=$(uv run --no-sync python benchmarks/gpu_record.py)
+          case "$state" in
+            "GPU verified"*) echo "::notice title=GPU verified::${state#*: }" ;;
+            *) echo "::warning title=${state%%:*}::${state#*: }" ;;
+          esac
 
   dashboard:
     runs-on: ubuntu-latest

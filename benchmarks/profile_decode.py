@@ -5,12 +5,13 @@ Writes benchmarks/results/profile.json (and the dashboard copy):
   kernels_per_step     GPU kernel launches per decode step
   cache_update_host_ms CPU time inside PagedKVCache._layer_update per step (paged only)
 
-Run on an otherwise idle GPU:  .venv/bin/python benchmarks/profile_decode.py
+Run on an otherwise idle GPU:  uv run python benchmarks/profile_decode.py
 """
 
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -18,12 +19,12 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 from transformers import AutoTokenizer, DynamicCache, GPT2LMHeadModel
 
-from pageforge.cache import PagedKVCache
-from pageforge.pool import PagedPool
+sys.path.insert(0, str(Path(__file__).parent))
+import gpu_record  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "benchmarks" / "results" / "profile.json"
-DASHBOARD_COPY = ROOT / "dashboard" / "lib" / "measured" / "profile.json"
+from pageforge.cache import PagedKVCache  # noqa: E402
+from pageforge.pool import PagedPool  # noqa: E402
+
 STEPS = 50
 
 
@@ -86,9 +87,7 @@ def main() -> None:
     }
     paged_cache.free()
     result["paged"]["cache_update_host_ms"] = _cache_update_host_ms(model, ids, pool)
-    for path in (OUT, DASHBOARD_COPY):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result, indent=2) + "\n")
+    gpu_record.save("profile.json", result, dashboard=True)
     print(json.dumps(result, indent=2))
 
 

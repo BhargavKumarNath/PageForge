@@ -1,7 +1,7 @@
 """Phase 4 measurements: page-size and pool-size sweeps, fused scatter, a second (larger, GQA) model.
 
-    .venv/bin/python benchmarks/phase4.py            # everything
-    .venv/bin/python benchmarks/phase4.py sweeps     # allocator + kernel sweeps only (no model needed)
+    uv run python benchmarks/phase4.py            # everything
+    uv run python benchmarks/phase4.py sweeps     # allocator + kernel sweeps only (no model needed)
 
 Writes benchmarks/results/phase4.json. Nothing in it is typed in: every value comes from this run.
 Protocol: benchmarks/PHASE4_PROTOCOL.md (written before the first run).
@@ -22,13 +22,13 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
 
 sys.path.insert(0, str(Path(__file__).parent))
+import gpu_record  # noqa: E402
 import run_benchmarks as rb  # noqa: E402
 
 from pageforge.cache import PagedKVCache  # noqa: E402
 from pageforge.kernels import gather_kv  # noqa: E402
 from pageforge.pool import KVGeometry, PagedPool  # noqa: E402
 
-OUT = Path(__file__).parent / "results" / "phase4.json"
 PAGE_SIZES = [8, 16, 32, 64]
 POOL_PAGES = [128, 256, 512, 1024, 2048]
 GPT2_BUDGET_TOKENS = 512 * 16  # the existing 302 MB budget, expressed in tokens
@@ -225,8 +225,9 @@ def parity_and_memory(model, tok, prompts, page_size=16, n_pages=512, n_seqs=16,
 def main() -> int:
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
     res: dict = {"measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "env": rb._versions()}
-    if OUT.exists():
-        res.update({k: v for k, v in json.loads(OUT.read_text()).items() if k not in ("measured_at", "env")})
+    old = gpu_record.ROOT / gpu_record.RESULTS / "phase4.json"
+    if old.exists():
+        res.update({k: v for k, v in json.loads(old.read_text()).items() if k not in ("measured_at", "env")})
     print("sweeps...", flush=True)
     res["sweeps"] = sweeps(KVGeometry(12, 12, 64))
     if which != "sweeps":
@@ -291,7 +292,7 @@ def main() -> int:
         del m2
         gc.collect()
         torch.cuda.empty_cache()
-    OUT.write_text(json.dumps(res, indent=2) + "\n")
+    gpu_record.save("phase4.json", res)
     print(json.dumps({k: v for k, v in res.items() if k != "env"}, indent=1)[:6000])
     return 0
 

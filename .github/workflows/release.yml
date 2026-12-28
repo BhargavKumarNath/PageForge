@@ -1,0 +1,19 @@
+name: Release gate
+
+# A version tag is only releasable if every GPU test passed, on the RTX 4070
+# machine, on exactly the GPU-relevant files in the tag.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gpu-verified:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 benchmarks/gpu_record.py --require
