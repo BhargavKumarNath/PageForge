@@ -22,6 +22,7 @@ The spec is [PAGEFORGE_2_PLAN.md](PAGEFORGE_2_PLAN.md). Read it before changing 
 - Python 3.12 through `uv` only. Commit `uv.lock`. Never install into the system Python.
 - Cloud installs use the CPU build of PyTorch. The CUDA build belongs in a separate extra.
 - Before pushing: `uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest`, and in `pageforge-rs/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+- After changing the allocator, also: `cargo run --release -p pageforge-sim -- --steps 10000000` (half a minute), `cargo mutants` (2 minutes) and `cargo kani -p pageforge-rs -j 4 --output-format terse` (about 10 minutes). CI runs all three.
 - `uv sync --extra cpu` (no GPU) or `uv sync --extra cu13` (RTX 4070) first; the two extras cannot be combined.
 
 ## Style

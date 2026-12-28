@@ -56,10 +56,12 @@ Hugging Face's default `DynamicCache` does not pre-allocate: it grows with `torc
 ## Design
 
 ```
-Sequence starts:   ensure_capacity(seq=0, 9 tokens)    → [page 3]
-After 16 tokens:   ensure_capacity(seq=0, 17 tokens)   → [page 3, page 7]
-Sequence ends:     free_seq(seq=0)                     → pages 3, 7 back on the free list
-Next sequence:     ensure_capacity(seq=1, 9 tokens)    → [page 3]   (reuse, FIFO)
+Forward pass:      reserve(seq 0, 9 tokens)   → step 0 may write [page 3]
+Work queued:       submit(step 0)             → fence 1
+Pass succeeded:    commit(step 0)             → seq 0 has 9 tokens   (abort: nothing changed)
+8 tokens later:    reserve(seq 0, 1 token)    → [page 3, page 7]
+Sequence ends:     free_seq(0)                → pages 3, 7 in quarantine
+GPU passes fence:  retire(fence)              → pages 3, 7 free again (reuse, FIFO)
 ```
 
 ```
@@ -73,8 +75,9 @@ PagedKVCache (DynamicCache subclass, one per sequence)
     │
 PagedPool                                         pageforge/pool.py
     ├── _pageforge.PageForge  (Rust, PyO3)        pageforge-rs/src/
-    │     free list: VecDeque<u32>, O(1) per page, all-or-nothing allocation
-    │     block table: HashMap<seq_id, Vec<page_id>>
+    │     pool.rs:  refcounts, FIFO free list, quarantine behind fences
+    │     core.rs:  sequences, block tables, reserve → submit → commit | abort
+    │     owner.rs: one thread owns the core, others send it work (for the engine to come)
     └── pool_k, pool_v: (n_pages, page_size, n_layers × n_heads, head_dim)  fp16 / bf16
             │
             ▼
@@ -86,7 +89,9 @@ PagedPool                                         pageforge/pool.py
 - **All layers in one pool row.** A token's K for every layer and head sits in one contiguous row, so a decode step gathers the whole history with 2 kernel calls instead of 2 × n_layers.
 - **One kernel for every copy.** Gather, scatter, scatter-at-offset and per-layer scatter are all "copy rows between a dense tensor and paged rows, optionally into a column slice". One kernel handles both directions, using 16-byte vector loads when widths and offsets are multiples of 8 fp16 values and 2-byte loads otherwise. It copies raw 16-bit words, so fp16 and bf16 work alike.
 - **CuPy RawKernel instead of a PyTorch C++ extension.** NVRTC compiles at runtime, so there is no host-compiler toolchain to match. Tensors cross over with DLPack (zero-copy), and kernels launch on torch's current stream, so no extra synchronisation is needed.
-- **Allocator in Rust with no Python in its core.** `cargo test` checks the invariants (every page owned by exactly one of the free list or one sequence) with no interpreter. The PyO3 wrapper is a feature flag. Out of pages raises `MemoryError` and allocates nothing, so a scheduler can try to admit a request and back off cleanly.
+- **Every forward pass is a transaction.** Lengths and block tables change only at commit, so a pass that dies half-way leaves no trace. Running out of pages raises `MemoryError` and reserves nothing, so a scheduler can try to admit a request and back off cleanly.
+- **Freed pages wait for the GPU.** A page that a queued kernel may still read is not reused until the fence of that work has passed. The fence is a CUDA event per forward pass. A full pool waits for the oldest event before it gives up.
+- **The core is Rust with no dependencies, no Python and no CUDA.** That is what lets it run ten million steps in a simulator in seconds, and be model-checked. The PyO3 wrapper is a feature flag.
 - **Exact parity as the correctness bar.** `update()` returns the same `cat(past, new)` tensors `DynamicCache` does, so attention sees identical inputs and the logits match to the bit. Tests assert `== 0.0`, not a tolerance.
 
 Limits: one sequence per cache object (batch size 1), no `crop`, beam search or sliding-window layers, and attention still runs on a gathered contiguous copy rather than reading pages directly.
@@ -144,12 +149,17 @@ uv run python benchmarks/gpu_record.py     # does the recorded GPU run match thi
 
 | Suite | What it checks | GPU |
 |---|---|---|
-| `pageforge-rs` (`cargo test`) | Allocator invariants, all-or-nothing OOM, rejected frees without side effects, linear-time free, randomised runs against a model | no |
-| `tests/test_allocator.py` | The same allocator through PyO3 | no |
+| `pageforge-rs` (`cargo test`) | Core rules, the four audited defects, linear-time free, and random call sequences whose every reply must match a naive reference model | no |
+| `pageforge-rs/sim` (`cargo run --release -p pageforge-sim`) | The core under random device timing and injected faults; see below | no |
+| `cargo kani` | Proofs that no operation breaks the page rules, from any valid state of a three-page pool | no |
+| `cargo mutants` | Changes the allocator in every way it can think of and fails if the tests miss one | no |
+| `tests/test_allocator.py`, `tests/test_pool.py` | The bindings, and pages waiting for (stand-in) CUDA events | no |
 | `tests/test_cache_cpu.py` | `PagedKVCache` in tiny GPT-2 and Llama models, with CPU stand-ins for the kernels: logits identical to `DynamicCache`, failed forwards retried, no aliasing, no leaks | no |
 | `tests/test_cli.py`, `tests/test_gpu_record.py` | CLI output is computed, CPU runs cannot overwrite GPU results | no |
 | `tests/test_kernels.py`, `tests/test_fused_scatter.py` | The real CUDA kernels, bit for bit | yes |
 | `tests/test_cache.py` | GPT-2 logits identical to `DynamicCache` over 50 steps, `model.generate()` parity, interleaving, reuse | yes |
+
+**Simulator.** The device has several streams, and its memory records which request, step, position and layer wrote each slot, so any wrong read is caught when it happens. Faults: a pass that dies after any layer, a full pool, cancellation at any moment, late fences, failed swaps, and prefix hashes cut to 4 bits so that they collide. A violation prints the command that replays it from its seed. Six planted bugs check that the simulator notices. The scheduler, prefix index and swapping in it are small stand-ins until PageForge has real ones.
 
 A complete run on the GPU machine writes `benchmarks/results/gpu_attestation.json`: commit, device, driver and a hash of every GPU-relevant file. When one of those files changes, CI reports "GPU unverified" and the release gate fails until the GPU tests run again.
 

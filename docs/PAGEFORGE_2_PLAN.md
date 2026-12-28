@@ -75,6 +75,10 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 - **Design:** `reserve -> submit -> commit | abort`. Lengths advance only at commit. Freed pages sit in quarantine until the GPU fence of their last reader passes. Ids come only from the core. One engine thread owns the core, and others submit through a channel, so there are no locks to get wrong.
 - **Success:** all four defects become regression tests. Zero invariant violations in 10 million simulated steps with faults.
 - **Cost:** medium, about 1,200 lines of Rust.
+- **Status (Phase 1):** done. What building it changed:
+  - **Fences do not cover a page the sequence keeps.** After an abort, late writes of the failed step still land in the tail page that the retry writes. The simulator corrupts KV if steps of one sequence can overtake each other. So the Phase 3 engine must run them in order: one compute stream, or a wait on the previous fence.
+  - **`submit` means "all work is queued", not "queue it now".** `PagedKVCache` queues kernels as the model runs, so it calls `submit` and `commit` together at the end of the pass. The engine can submit first and commit later; the simulator covers both.
+  - **The core's owner thread exists (`owner.rs`) but the compatibility path does not use it.** Python already serialises those calls.
 
 ### B. Direct paged decode kernel (established)
 - **Problem:** two full-history copies per step.
@@ -120,7 +124,7 @@ Times are rough estimates of my own working time, including test iterations. You
 - **Phase 1. Core and simulator (60-90 min, CPU only).** A, plus the Sim backend. *Accept:* A's criteria; mutation testing leaves no unexplained survivor in the allocator.
 - **Phase 2. Kernels (60-90 min, CPU; needs session 1's layout result).** B, C and F on the Host backend. NVRTC compiles for sm_89 in CI, which needs no GPU [11]. *Accept:* sanitizer-clean, error bounds met, golden hashes stored.
   - **GPU session 2:** hash equality, then the FlashAttention comparison. Decides B.
-- **Phase 3. Engine (60-90 min; needs 1 and 2).** D, plus sharing and copy-on-write from E. *Accept:* simulated traces pass.
+- **Phase 3. Engine (60-90 min; needs 1 and 2).** D, plus sharing and copy-on-write from E. *Accept:* simulated traces pass, with the real scheduler and prefix index in place of the simulator's stand-ins.
   - **GPU session 3:** efficiency target and external baselines.
 - **Phase 4. Pressure (30-45 min; needs 3).** G. *Accept:* the oversubscription criterion.
 - **Phase 5. Prefix packing (45-60 min; needs 3).** Second half of E, only if session 3 shows KV reads dominating step time.
@@ -131,9 +135,9 @@ Phases 0 to 3 already make a credible release. Stop there if later gates fail.
 ## 5. Testing strategy
 
 - **Status is three-valued:** passed, failed, **not run**. GPU results are stored in an attestation holding the commit, device, driver and a hash of all GPU-relevant files. If that hash changes, CI reports "GPU unverified" and release is blocked. CPU runs can never overwrite it.
-- **Deterministic simulation:** the real scheduler and allocator run from one seed. Each simulated KV slot stores its provenance (request, position, layer), so any wrong read is caught exactly.
+- **Deterministic simulation:** the real allocator runs from one seed, and so will the real scheduler once Phase 3 adds it. Until then a random driver, a small prefix index and a small swapper stand in for the engine, so the collision and swap faults test the core and not yet the code that will ship. Each simulated KV slot stores its provenance (request, position, layer), so any wrong read is caught exactly.
 - **Injected faults:** abort at any layer, OOM, cancellation, delayed fences, failed swap, and forced collisions by truncating hashes to 4 bits.
-- **Properties:** proptest state machines for sequences of operations. Kani proofs of refcount and free-list invariants on very small pools.
+- **Properties:** proptest state machines for sequences of operations. Kani proofs of refcount and free-list invariants on very small pools. The proofs cover the page pool (three pages, any valid state, one operation). Block tables and steps are left to the state machine and the simulator: Kani already runs out of memory on a three-page pool unless the pool shape is enumerated.
 - **Kernels on CPU:** address and undefined-behaviour sanitizers, plus thread-order shuffling to expose order dependence.
 - **Numerics:** compare against an fp64 oracle with a stated error bound. Include large-magnitude logits, near-ties, fp16 extremes, length 1 and page boundaries.
 - **Metamorphic, on GPU:** same request, different placement, neighbours, sharing or preemption must give the same attention bits. Full-model bits are *measured*, not promised, since library matmuls can vary with batch shape.
