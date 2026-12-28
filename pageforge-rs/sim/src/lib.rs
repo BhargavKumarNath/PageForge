@@ -31,11 +31,19 @@ pub enum Sabotage {
     StaleTable,
     /// Treat a swap copy that failed as good.
     IgnoreFailedCopy,
+    /// Let steps of one sequence overtake each other on different streams.
+    UnorderedSteps,
 }
 
 impl Sabotage {
-    pub const ALL: [Self; 5] =
-        [Self::RetireAtSubmit, Self::TrustPrefixHash, Self::CommitFailedStep, Self::StaleTable, Self::IgnoreFailedCopy];
+    pub const ALL: [Self; 6] = [
+        Self::RetireAtSubmit,
+        Self::TrustPrefixHash,
+        Self::CommitFailedStep,
+        Self::StaleTable,
+        Self::IgnoreFailedCopy,
+        Self::UnorderedSteps,
+    ];
 }
 
 /// What happened, and how often. A fault that never fired was not tested.

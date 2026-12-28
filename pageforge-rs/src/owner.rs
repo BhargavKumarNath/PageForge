@@ -66,7 +66,7 @@ mod tests {
                         let fence = core.call(move |c| c.submit(plan.step)).unwrap().unwrap();
                         core.call(move |c| c.commit(plan.step)).unwrap().unwrap();
                         assert_eq!(core.call(move |c| c.free_seq(seq)).unwrap().unwrap().len(), 5);
-                        // Fences pass in order, so retiring the latest is only right once its work is done: here, at once.
+                        // There is no device here, so the work is done at once.
                         core.call(move |c| c.retire(fence)).unwrap().unwrap();
                         core.call(|c| c.check_invariants()).unwrap().unwrap();
                     }

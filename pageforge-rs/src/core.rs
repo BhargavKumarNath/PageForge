@@ -14,6 +14,10 @@
 //! * `retire(fence)` reports fences as passed. A released page stays in quarantine until the fence of the last step
 //!   that could read or write it has passed, whether that step committed or not.
 //!
+//! Fences protect pages that change hands, not pages a sequence keeps: after an abort, late writes of the failed step
+//! still land in the tail page that the retry writes. The device must therefore run the steps of one sequence in order
+//! (one stream, or a wait on the previous fence). A fork counts as a step of its parent too.
+//!
 //! Sequence ids are issued here and never reused. Pages are shared only through [`Core::fork_prefix`], and only when
 //! full. Full pages are never written again, so no copy-on-write is needed yet.
 

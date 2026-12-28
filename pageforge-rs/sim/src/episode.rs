@@ -1,8 +1,8 @@
 //! One simulated run: random requests, steps, faults and device timing, all from one seed.
 //!
-//! The core is the real one. Three parts stand in for engine code that later phases bring: the driver itself (scheduler,
-//! Phase 3), the prefix index (Phase 3) and swapping (Phase 4). They are small on purpose: they exist to push the core
-//! through the states a real engine will.
+//! The core is the real one. Three parts stand in for engine code that later phases bring: the driver itself (the
+//! scheduler, Phase 3), the prefix index (Phase 3) and swapping (Phase 4). They are small on purpose: they exist to push
+//! the core through the states a real engine will.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -387,7 +387,7 @@ impl Episode {
             let layer = step.queued;
             step.queued += 1;
             for part in &step.parts {
-                if layer == 0 && part.after > 0 {
+                if layer == 0 && part.after > 0 && self.sabotage != Sabotage::UnorderedSteps {
                     self.device.enqueue(step.stream, Item::Wait(part.after));
                 }
                 let len = part.past.len();
@@ -451,8 +451,9 @@ impl Episode {
         } += 1;
 
         for Part { request: id, seq, new, .. } in step.parts {
-            let Some(r) = self.requests.get_mut(&id) else { continue }; // cancelled meanwhile
-                                                                        // Also after an abort: its writes may still be on their way to slots that the retry will write.
+            // Cancelled requests are gone; the core releases their pages.
+            let Some(r) = self.requests.get_mut(&id) else { continue };
+            // Also after an abort: its writes may still be on their way to slots that the retry writes.
             r.after = r.after.max(fence);
             r.state = match (&step.kind, believed_failed) {
                 (Kind::SwapOut(copy), false) => {
