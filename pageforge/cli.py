@@ -46,6 +46,14 @@ def _mb(pages: int, page_size: int) -> float:
     return pages * page_size * GPT2_BYTES_PER_TOKEN / 1e6
 
 
+def _append(core: _pageforge.PageForge, seq: int, n_tokens: int) -> None:
+    """One whole step that adds tokens to a sequence. No device is involved, so its fence passes at once."""
+    step = core.reserve([(seq, n_tokens)]).step
+    fence = core.submit(step)
+    core.commit(step)
+    core.retire(fence)
+
+
 def _table(*columns: str, title: str | None = None) -> Table:
     table = Table(box=box.ROUNDED, header_style="bold cyan", title=title)
     for name in columns:
@@ -147,9 +155,10 @@ def demo(
     end = {s: start[s] + slot + 2 * s for s in range(seqs)}
     static_pages = ceil(max_len / page_size)
     peak_used = peak_static = 0
+    ids: dict[int, int] = {}  # demo sequence -> allocator id
 
     def frame(step: int, live: list[int]) -> Group:
-        owner = {p: s for s in live for p in core.pages_for(s)}
+        owner = {p: s for s in live for p in core.pages_for(ids[s])}
         grid = Text()
         for p in range(pages):
             if p and p % 32 == 0:
@@ -168,12 +177,14 @@ def demo(
     with Live(console=console, refresh_per_second=20) as view:
         for step in range(steps + 1):
             for s in [s for s in live if step >= end[s]]:
-                core.free_seq(s)
+                core.free_seq(ids[s])
                 live.remove(s)
-            live += [s for s in range(seqs) if start[s] == step]
+            for s in [s for s in range(seqs) if start[s] == step]:
+                ids[s] = core.create_seq()
+                live.append(s)
             for s in live:
                 try:
-                    core.ensure_capacity(s, 8 + step - start[s])
+                    _append(core, ids[s], 8 + step - start[s] - core.seq_len(ids[s]))
                 except MemoryError:
                     console.print(f"step {step}: pool full, sequence {s} waits")
             if core.used_pages() > peak_used:
@@ -181,7 +192,7 @@ def demo(
             view.update(frame(step, live))
             time.sleep(delay)
     for s in live:
-        core.free_seq(s)
+        core.free_seq(ids[s])
     core.check_invariants()
 
     table = _table("Result", "Value", title="Demo complete")
@@ -230,12 +241,12 @@ def simulate(
     prompt = 8
     shown = {0, 1, 5, 10, 20, 30, 40, steps // 2, steps - 1}
     for batch in range(batches):
-        ids = range(batch * seqs, (batch + 1) * seqs)
+        ids = [core.create_seq() for _ in range(seqs)]
         table = _table("Step", *(f"Seq {s}" for s in ids), "Used", "Free", title=f"Batch {batch + 1}")
         for step in range(steps):
             for s in ids:
                 try:
-                    core.ensure_capacity(s, prompt + step)
+                    _append(core, s, 1 if step else prompt)
                 except MemoryError as exc:
                     console.print(f"[red]step {step}, sequence {s}: {exc}[/red]")
                     raise typer.Exit(1) from exc
@@ -263,17 +274,18 @@ def stress(
     core = _pageforge.PageForge(pages, page_size)
     t0 = time.perf_counter()
     for _ in range(cycles):
-        for s in range(seqs):
-            core.ensure_capacity(s, pages_per_seq * page_size)
-        for s in range(seqs):
+        ids = [core.create_seq() for _ in range(seqs)]
+        for s in ids:
+            _append(core, s, pages_per_seq * page_size)
+        for s in ids:
             core.free_seq(s)
     elapsed = time.perf_counter() - t0
     core.check_invariants()
 
-    calls = 2 * cycles * seqs
-    moved = calls * pages_per_seq  # each page is allocated once and freed once
+    lifetimes = cycles * seqs
+    moved = 2 * lifetimes * pages_per_seq  # each page is allocated once and freed once
     table = _table("Result", "Value", title="Allocator stress (measured on this CPU)")
-    table.add_row("Calls", f"{calls:,} ({calls / elapsed / 1e6:.2f} M calls/s)")
+    table.add_row("Sequences", f"{lifetimes:,} ({lifetimes / elapsed / 1e3:.0f} k/s), each one committed step")
     table.add_row("Pages allocated + freed", f"{moved:,} ({moved / elapsed / 1e6:.2f} M pages/s)")
     table.add_row("Elapsed", f"{elapsed:.3f} s")
     table.add_row("Free pages after", f"{core.free_pages()} / {pages}")

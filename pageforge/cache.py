@@ -92,13 +92,6 @@ class PagedLayer(DynamicLayer):
         raise NotImplementedError("use PagedKVCache.free() and a new cache instead")
 
 
-def _release(pool: PagedPool, seq_id: int) -> list[int]:
-    try:
-        return pool.free_seq(seq_id)
-    except KeyError:  # never allocated (no forward pass ran)
-        return []
-
-
 class PagedKVCache(DynamicCache):
     """KV-cache for one sequence whose storage is pages in a shared pool.
 
@@ -127,7 +120,7 @@ class PagedKVCache(DynamicCache):
         self._length = 0  # committed tokens
         self._step: _Step | None = None
         self._hold_commit = False
-        self._finalizer = weakref.finalize(self, _release, pool, self.seq_id)
+        self._finalizer = weakref.finalize(self, pool.free_seq, self.seq_id)
         self._finalizer.atexit = False
         layers = [PagedLayer(self, i) for i in range(pool.geometry.n_layers)]
         Cache.__init__(self, layers=layers)
@@ -157,23 +150,23 @@ class PagedKVCache(DynamicCache):
         self._commit_if_complete()  # a second forward inside one `with cache.step()`
         self._abort()  # the previous forward died part-way
         past_len = self._length
-        self.pool.ensure_capacity(self.seq_id, past_len + n_new)
-        pages = self.pool.page_table(self.pool.page_ids(self.seq_id))
-        step = _Step(past_len, n_new, pages)
+        pages = self.pool.page_table(self.pool.reserve(self.seq_id, n_new))
+        self._step = step = _Step(past_len, n_new, pages)
         if past_len > 0:
             step.past_k = gather_kv(self.pool.pool_k, pages, past_len)
             step.past_v = gather_kv(self.pool.pool_v, pages, past_len)
-        self._step = step
         return step
 
     def _commit_if_complete(self) -> None:
         step = self._step
         if step is not None and step.next_layer == self.pool.geometry.n_layers:
+            self.pool.close_step(self.seq_id, commit=True)
             self._length = step.past_len + step.n_new
             self._step = None
 
     def _abort(self) -> None:
         # Tokens an aborted step wrote sit past the committed length, so the next step overwrites them.
+        self.pool.close_step(self.seq_id, commit=False)
         self._step = None
 
     def _layer_update(
@@ -239,7 +232,7 @@ class PagedKVCache(DynamicCache):
 
     def free(self) -> list[int]:
         """Return this sequence's pages to the pool. Idempotent."""
-        self._abort()
+        self._step = None
         return self._finalizer() or []
 
     @property

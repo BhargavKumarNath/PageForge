@@ -157,7 +157,7 @@ A complete run on the GPU machine writes `benchmarks/results/gpu_attestation.jso
 
 ## Setup
 
-Python 3.12 through [uv](https://docs.astral.sh/uv/), and Rust 1.80 or newer. Pick one extra; they cannot be combined.
+Python 3.12 through [uv](https://docs.astral.sh/uv/), and Rust 1.85 or newer. Pick one extra; they cannot be combined.
 
 ```bash
 uv sync --extra cu13    # NVIDIA GPU: CUDA 13 torch and CuPy, driver 580 or newer

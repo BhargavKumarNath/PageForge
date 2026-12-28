@@ -292,17 +292,21 @@ def bench_allocator(cycles=500, seqs=16, pages_per_seq=8) -> dict:
     for _ in range(5):
         t0 = time.perf_counter()
         for _ in range(cycles):
-            for s in range(seqs):
-                pf.alloc_for_seq(s, pages_per_seq)
-            for s in range(seqs):
+            ids = [pf.create_seq() for _ in range(seqs)]
+            for s in ids:
+                step = pf.reserve([(s, pages_per_seq * PAGE_SIZE)]).step
+                fence = pf.submit(step)
+                pf.commit(step)
+                pf.retire(fence)
+            for s in ids:
                 pf.free_seq(s)
         best = min(best, time.perf_counter() - t0)
     pf.check_invariants()
     pages_moved = cycles * seqs * pages_per_seq * 2
     return {
-        "setup": f"{cycles} cycles x {seqs} sequences x {pages_per_seq} pages, alloc then free, best of 5, "
-        "called from Python",
-        "calls_per_s": cycles * seqs * 2 / best,
+        "setup": f"{cycles} cycles x {seqs} sequences x {pages_per_seq} pages, one committed step each, then "
+        "free, best of 5, called from Python",
+        "sequences_per_s": cycles * seqs / best,
         "pages_per_s": pages_moved / best,
         "leaked_pages": 512 - pf.free_pages(),
     }

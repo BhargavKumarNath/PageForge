@@ -1,9 +1,9 @@
 [package]
 name = "pageforge-rs"
+description = "Transactional page allocator for PageForge's paged KV-cache"
 version = "0.3.0"
 edition = "2021"
-rust-version = "1.80"
-description = "Page allocator and block table for PageForge's paged KV-cache"
+rust-version = "1.85"
 license = "MIT"
 publish = false
 
@@ -12,14 +12,16 @@ name = "_pageforge"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# The allocator core has no Python dependency, so `cargo test` needs no
-# interpreter. maturin turns on `python` (see pyproject.toml) to build the
-# PyO3 bindings.
+# The core has no dependencies, so `cargo test` needs no interpreter. maturin
+# turns on `python` (see pyproject.toml) to build the PyO3 bindings.
 default = []
 python = ["dep:pyo3"]
 
 [dependencies]
 pyo3 = { version = "0.25", optional = true, features = ["extension-module", "abi3-py312"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [profile.release]
 lto = "thin"

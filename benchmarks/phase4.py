@@ -48,7 +48,7 @@ def capacity_by_allocator(geom: KVGeometry, page_size: int, n_pages: int, seed: 
         n = int(rng.integers(LEN_LO, LEN_HI + 1))
         sid = pool.new_seq_id()
         try:
-            pool.ensure_capacity(sid, n)
+            pool.reserve(sid, n)
         except MemoryError:
             break
         admitted += 1

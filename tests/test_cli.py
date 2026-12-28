@@ -23,12 +23,12 @@ def test_info_reports_the_rust_extension():
     assert "_pageforge (Rust)" in out and "loaded" in out
 
 
-def test_stress_reports_pages_and_calls_separately():
+def test_stress_reports_sequences_and_pages_separately():
     """It used to divide sequence operations by time and call the result pages/sec."""
     out = _run("pool", "stress", "--cycles", "20", "--seqs", "4", "--pages-per-seq", "8")
-    calls, pages = (int(re.search(rf"{label}\D+([\d,]+)", out)[1].replace(",", "")) for label in ("Calls", "freed"))
-    assert calls == 20 * 4 * 2
-    assert pages == calls * 8
+    seqs, pages = (int(re.search(rf"{label}\D+([\d,]+)", out)[1].replace(",", "")) for label in ("Sequences", "freed"))
+    assert seqs == 20 * 4
+    assert pages == seqs * 8 * 2
     assert "512 / 512" in out
 
 
