@@ -1,6 +1,6 @@
 """GPU session 1: the measurements Phase 2 needs from the RTX 4070.
 
-    uv sync --locked --extra cu13 && uv run --no-sync python benchmarks/gpu_session_1.py
+    uv run --locked --extra cu13 python benchmarks/gpu_session_1.py
 
 About 12 minutes and 4.5 GB of device memory (modelled). Questions, methods and decision rules were fixed in advance
 in GPU_SESSION_1_PROTOCOL.md. ``--only profile,graph`` runs a subset, into its own file.

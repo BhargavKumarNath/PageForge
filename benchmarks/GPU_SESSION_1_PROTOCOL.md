@@ -3,7 +3,7 @@
 Written before the session is run. Deviations go at the bottom. Script: `benchmarks/gpu_session_1.py`.
 
 ```bash
-uv sync --locked --extra cu13 && uv run --no-sync python benchmarks/gpu_session_1.py
+uv run --locked --extra cu13 python benchmarks/gpu_session_1.py
 ```
 
 Run it on the RTX 4070 with nothing else using the GPU, on mains power, from a clean checkout of the commit under test. Raw results go to `benchmarks/results/gpu_session_1/<UTC time>-<commit>.json`. No run overwrites another. The file is rewritten after each section, so a crash loses at most one section.
