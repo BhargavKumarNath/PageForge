@@ -21,9 +21,7 @@ import torch
 try:
     import _pageforge
 except ImportError as exc:  # pragma: no cover - exercised only without the extension
-    raise ImportError(
-        "Rust extension _pageforge is not built. Run: cd pageforge-rs && maturin develop --release"
-    ) from exc
+    raise ImportError("Rust extension _pageforge is not built. Run: uv sync --extra cpu, or --extra cu13") from exc
 
 
 @dataclass(frozen=True)
@@ -97,6 +95,10 @@ class PagedPool:
 
     def page_ids(self, seq_id: int) -> list[int]:
         return self.allocator.pages_for(seq_id)
+
+    def page_table(self, pages: list[int]) -> torch.Tensor:
+        """``pages`` as the int32 device tensor the kernels index with."""
+        return torch.tensor(pages, dtype=torch.int32, device=self.device)
 
     # -- accounting -------------------------------------------------------
 

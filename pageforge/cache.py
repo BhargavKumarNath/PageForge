@@ -158,7 +158,7 @@ class PagedKVCache(DynamicCache):
         self._abort()  # the previous forward died part-way
         past_len = self._length
         self.pool.ensure_capacity(self.seq_id, past_len + n_new)
-        pages = torch.tensor(self.pool.page_ids(self.seq_id), dtype=torch.int32, device=self.pool.device)
+        pages = self.pool.page_table(self.pool.page_ids(self.seq_id))
         step = _Step(past_len, n_new, pages)
         if past_len > 0:
             step.past_k = gather_kv(self.pool.pool_k, pages, past_len)
