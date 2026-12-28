@@ -1,6 +1,6 @@
 [package]
 name = "pageforge-rs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Page allocator and block table for PageForge's paged KV-cache"
@@ -19,7 +19,7 @@ default = []
 python = ["dep:pyo3"]
 
 [dependencies]
-pyo3 = { version = "0.25", optional = true, features = ["extension-module", "abi3-py39"] }
+pyo3 = { version = "0.25", optional = true, features = ["extension-module", "abi3-py312"] }
 
 [profile.release]
 lto = "thin"

@@ -4,10 +4,14 @@ build-backend = "maturin"
 
 [project]
 name = "pageforge-rs"
-version = "0.2.0"
+version = "0.3.0"
 description = "Rust page allocator for PageForge (Python module: _pageforge)"
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 
 [tool.maturin]
 features = ["python"]
 module-name = "_pageforge"
+
+# Rebuild when the Rust sources change, not only when this file does.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "src/**/*.rs" }]

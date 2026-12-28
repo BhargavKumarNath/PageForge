@@ -174,8 +174,8 @@ from pageforge.cache import PagedKVCache
 import torch
 
 model = GPT2LMHeadModel.from_pretrained("gpt2").cuda().half().eval()
-tok   = AutoTokenizer.from_pretrained("gpt2")
-ids   = tok("The quick brown fox", return_tensors="pt").input_ids.cuda()
+tok = AutoTokenizer.from_pretrained("gpt2")
+ids = tok("The quick brown fox", return_tensors="pt").input_ids.cuda()
 
 cache = PagedKVCache(n_pages=512, page_size=16, config=model.config)  # private pool
 
@@ -199,19 +199,21 @@ from pageforge.cache import PagedKVCache
 from pageforge.pool import PagedPool
 
 model = GPT2LMHeadModel.from_pretrained("gpt2").cuda().half().eval()
-tok   = AutoTokenizer.from_pretrained("gpt2")
-pool  = PagedPool.for_model(model.config, n_pages=64, page_size=16)  # one pool, many sequences
+tok = AutoTokenizer.from_pretrained("gpt2")
+pool = PagedPool.for_model(model.config, n_pages=64, page_size=16)  # one pool, many sequences
+
 
 def step(cache, ids):
     with torch.no_grad():
         return model(ids, past_key_values=cache, use_cache=True).logits[:, -1:].argmax(-1)
 
+
 a, b = PagedKVCache(pool=pool), PagedKVCache(pool=pool)
 next_a = step(a, tok("Paging works because", return_tensors="pt").input_ids.cuda())
 next_b = step(b, tok("The allocator returns", return_tensors="pt").input_ids.cuda())
-print(pool.used_pages(), "pages in use")   # one page each
+print(pool.used_pages(), "pages in use")  # one page each
 
-a.free()                                   # a's page goes back to the free list
+a.free()  # a's page goes back to the free list
 print(pool.free_pages(), "of", pool.n_pages, "pages free")
 # When the pool is full, the forward pass raises MemoryError and allocates
 # nothing, so a scheduler can wrap admission in try/except.

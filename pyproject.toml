@@ -1,41 +1,63 @@
 [build-system]
-requires = ["setuptools>=61.0.0", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pageforge"
-version = "0.1.0"
+version = "0.3.0"
 description = "PageForge: paged KV-cache memory manager for LLM inference (Rust allocator, CUDA kernels, transformers cache)"
 readme = "README.md"
-requires-python = ">=3.10"
+license = "MIT"
+requires-python = ">=3.12"
 dependencies = [
-    "torch>=2.0",
-    "transformers>=5.0",
-    "cupy-cuda12x>=14.0",
+    "numpy>=2.0",
     "pageforge-rs",
-    "typer>=0.12",
     "rich>=13.0",
-    "pydantic>=2.0",
-    "toml>=0.10",
+    # Every model takes the cache as `past_key_values`, which transformers removes in 5.40.
+    "transformers>=5.17,<5.40",
+    "typer>=0.12",
 ]
+
+# Exactly one of these is needed: they pull torch from different indexes.
+[project.optional-dependencies]
+cpu = ["torch>=2.14,<2.15"]
+cu13 = ["torch>=2.14,<2.15", "cupy-cuda13x>=14.2"]
 
 [project.scripts]
 pageforge = "pageforge.cli:app"
 
-[project.optional-dependencies]
-dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6", "maturin>=1.5,<2"]
+[dependency-groups]
+dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6"]
 
 [tool.setuptools]
 packages = ["pageforge", "pageforge.kernels"]
 
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu13" }]]
+
+[tool.uv.workspace]
+members = ["pageforge-rs"]
+
+[tool.uv.sources]
+pageforge-rs = { workspace = true }
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu130", extra = "cu13" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
-# cli.py aligns assignments and table calls in columns on purpose.
-ignore = ["E221", "E241", "E272", "E203"]
-
-[tool.ruff.lint.per-file-ignores]
-"pageforge/cli.py" = ["E501", "I001"]

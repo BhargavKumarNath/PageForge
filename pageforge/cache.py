@@ -227,9 +227,7 @@ class PagedKVCache(DynamicCache):
         """Scatter all layers' new tokens at once, or layer by layer if the fused kernel declines."""
         pending, step.pending = step.pending, []
         keys, values = [k for k, _ in pending], [v for _, v in pending]
-        if not scatter_kv_layers_fused(
-            keys, values, step.pages, self.pool.pool_k, self.pool.pool_v, step.past_len
-        ):
+        if not scatter_kv_layers_fused(keys, values, step.pages, self.pool.pool_k, self.pool.pool_v, step.past_len):
             for layer_idx, (k, v) in enumerate(pending):
                 self._scatter_layer(step, layer_idx, k, v)
 
