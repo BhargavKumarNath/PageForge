@@ -45,6 +45,17 @@ impl fmt::Display for AllocError {
 
 impl std::error::Error for AllocError {}
 
+/// Work counter for the complexity test: page entries examined by `free`. Counting work keeps the test exact
+/// on any machine, where a timing threshold would not be.
+#[cfg(test)]
+thread_local!(static PAGE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[inline(always)]
+fn count_page_visit() {
+    #[cfg(test)]
+    PAGE_VISITS.with(|n| n.set(n.get() + 1));
+}
+
 /// FIFO free list over a fixed set of page ids.
 ///
 /// FIFO (rather than LIFO) reuse spreads writes across the pool, and makes
@@ -103,7 +114,11 @@ impl PageAllocator {
             if i >= self.in_use.len() {
                 return Err(AllocError::InvalidPage(p));
             }
-            if !self.in_use[i] || seen.contains(&p) {
+            let duplicate = seen.iter().any(|&q| {
+                count_page_visit();
+                q == p
+            });
+            if !self.in_use[i] || duplicate {
                 return Err(AllocError::DoubleFree(p));
             }
             seen.push(p);
@@ -330,6 +345,22 @@ mod tests {
         assert_eq!(a.free(&[99]), Err(AllocError::InvalidPage(99)));
         assert!(a.is_in_use(q[0]));
         assert_eq!(a.free_count(), 3);
+    }
+
+    /// Freeing n pages must examine O(n) entries. A duplicate scan made it n^2 / 2.
+    #[test]
+    fn free_does_linear_work() {
+        for n in [1_000, 4_000] {
+            let mut a = PageAllocator::new(n).unwrap();
+            let pages = a.alloc(n).unwrap();
+            PAGE_VISITS.with(|c| c.set(0));
+            a.free(&pages).unwrap();
+            let visits = PAGE_VISITS.with(|c| c.get());
+            assert!(
+                visits <= 2 * n,
+                "freeing {n} pages examined {visits} entries"
+            );
+        }
     }
 
     #[test]
