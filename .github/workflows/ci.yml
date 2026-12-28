@@ -32,6 +32,46 @@ jobs:
       - run: cargo clippy --features python -- -D warnings
       - run: cargo test
 
+  # Four shards, one per core. The seed is new for each run, so CI keeps exploring. A violation prints the command that
+  # replays it.
+  simulate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pageforge-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pageforge-rs
+      - run: cargo run --release -p pageforge-sim -- --seed ${{ github.run_id }} --steps 10000000 --shards 4
+
+  kani:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pageforge-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
+      - run: cargo kani -p pageforge-rs -j 4 --output-format terse
+
+  # Fails on any mutant the tests miss.
+  mutants:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pageforge-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: cargo mutants -j 2
+
   python:
     runs-on: ubuntu-latest
     steps:
