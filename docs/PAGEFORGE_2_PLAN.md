@@ -1,0 +1,190 @@
+# PageForge 2.0: technical audit and implementation spec
+
+**Thesis.** Turn PageForge from a paged *store* that attention cannot read into a small, transactional KV memory manager with zero-copy batched decode, whose kernels can be proven correct on a CPU and confirmed bit for bit on the 4070.
+
+Evidence labels: **[measured]** = your recorded results or something I ran today; **[model]** = my arithmetic; **[source]** = linked at the end. Nothing here has been run on a GPU by me. Floors assume the laptop 4070 in your results (8 GB, 225 GB/s measured copy). A desktop 4070 has different limits.
+
+## 1. Current state
+
+### What is worth keeping
+- Rust allocator core: Python-free, all-or-nothing allocation, invariant checker, model-based random test. All 7 tests pass here [measured].
+- One page id covering all layers, so tables stay small.
+- Exact equality as the correctness bar, and protocols written before benchmark runs. Both are rare. Extend them.
+- The gather kernel already matches raw copy speed (225 GB/s). It becomes the swap and prefill path, not the decode path.
+
+### Architectural weaknesses, by impact
+1. **No batching.** Each cache is batch 1, so N sequences stream the weights N times. For TinyLlama, 32 sequences at 1024 tokens have a floor of 12.5 ms per step batched and 297 ms round-robin: about 24x lost [model]. Nothing else in the repo matters as much.
+2. **Attention never reads pages.** Every step copies the full history twice (gather, then `cat`). Benchmarks stop near 119 tokens, which hides this. At B=32, L=1024 on Qwen3-0.6B each copy costs about 33 ms against a 22 ms floor for the whole step [model].
+3. **Batching the current path would cancel the memory saving,** because the gather scratch is a second contiguous copy of the active KV. Reported "MB held" excludes that scratch.
+4. **Kernel arguments such as `tok_offset` are passed by value,** so a captured CUDA graph would replay stale offsets.
+5. **No scheduler, refcounts, sharing, preemption or fences.** Freed pages are reusable immediately, which is only safe while everything runs on one stream.
+
+### Defects confirmed today (real allocator and cache code, CPU stand-ins for the kernels)
+- **Silent KV aliasing.** `PagedKVCache(pool, seq_id=0)` followed by `PagedKVCache(pool)` gives both caches id 0 and the same page. Sequence A then reads B's keys.
+- **Aborted forward corrupts state.** If a forward fails after layer 1 and is retried:
+  - Default path: returns normally with a stale row in the later layers. No error.
+  - Fused path: writes layer 0 and 1 data into the layer 2 and 3 columns, then raises.
+  - On an 8 GB card, a mid-forward CUDA OOM is a realistic trigger.
+- **Page leak.** Dropping a cache without `free()` leaks its pages permanently.
+- **Quadratic free.** `free()` scans a `Vec` for duplicates: 0.46 ms at 4k pages, 6.2 ms at 16k, 98 ms at 64k. The code comment says O(1) per page.
+
+### Credibility debt (found by reading)
+- `record_tests.py` overwrites the recorded GPU results even when run without a GPU.
+- `pageforge demo` prints "Leaks detected 0" and "Peak savings 8-32x" as string literals. `bench vram` demands a GPU, then only does arithmetic. `pool stress` labels sequence operations as pages/sec.
+- `pageforge config set` has no effect: no command reads the config.
+- `test_free_returns_pages_for_reuse` has an assertion that cannot fail (`<= held | set(range(8))` on an 8-page pool).
+- The vLLM comparison uses a different prompt and wall clock, against CUDA event timing for PageForge. vLLM is not "the floor" either: the weight-streaming floor for GPT-2 is about 1.10 ms and vLLM measured 1.35 ms.
+- The README leads with 8.5x capacity. Your own mixed-length sweep says 1.8x. Lead with 1.8x. It also still quotes 54 Python tests (now 91).
+- **Unexplained:** the fused path leaves a 0.70 ms gap on GPT-2 but 3.14 ms on TinyLlama. Launch overhead does not explain that. My first suspect is the blocking page-table upload each step. Profile before optimising.
+- Packaging: no lockfile, an unpublished `pageforge-rs` dependency, CUDA 13 torch mixed with CUDA 12 CuPy.
+
+## 2. Research findings
+
+**The baseline has moved.** Hugging Face transformers now ships paged continuous batching with prefix hashing, chunked prefill, CPU offload, CUDA graphs and in-place decode through a block table [1]. nano-vLLM does much of this in about 1,200 lines and reports 1,434 tok/s against vLLM's 1,362 on *this exact GPU* with Qwen3-0.6B [2]. A "mini vLLM" would add nothing.
+
+**Raw throughput has little headroom.** I estimate roughly 1,700 tok/s as the ceiling for that nano-vLLM workload [model, assumes 5.5 GB of KV]. Large wins must come from reading fewer bytes, not from faster loops.
+
+**Where fewer bytes are available.** With a 1024-token shared prefix, B=32 and 128-token suffixes, reading shared pages once per batch lowers the Qwen3-0.6B step floor from 24.1 to 7.9 ms [model].
+
+### Ideas I expected to be novel, and are not
+- One 2 MB virtual page spanning all layers, to fix VMM fragmentation: already in vAttention section 8.2 [3].
+- Relying on L2 to deduplicate shared-prefix reads: measured by PAT, which beats it with explicit packing [4].
+- Packing the query heads that share a KV head: standard in CUTLASS and Triton kernels [5].
+- Schedule-invariant bits: vLLM has a mode, and Vosti verifies it formally [6].
+- Budgeting admission by bytes read rather than tokens: close prior work exists [7].
+
+### What may be new (claims to test, not to advertise yet)
+- **N1. Always-on generation tags checked inside the attention kernel.** KVGuard [8] is the closest work: a testing and debugging sanitizer that checks the block table before the kernel runs. Our difference is a permanent check at the point of read, which also covers changes between check and use. This is a narrow delta. Read KVGuard and BlockJack [9] in full before claiming anything.
+- **N2. CPU-golden attention kernels.** One kernel source, fixed reduction order, our own `exp`, so CPU and GPU give identical bits. The parts are established. I did not find this combination used to validate paged attention, but I searched only briefly.
+
+## 3. Proposed architecture
+
+```
+requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
+            [Rust: pool, tables, prefix index]    |- Cuda : NVRTC kernels, graphs
+                                                  |- Host : same kernel source, sanitizers
+                                                  |- Sim  : provenance tags, fault injection
+```
+
+**Stays:** Rust/PyO3 split, CuPy with NVRTC, gather/scatter, `PagedKVCache` (fixed, kept as compatibility path and oracle), dashboard (frozen, reads new JSON).
+
+**Changes:** pool layout moves from token-major rows to per-layer slabs `(layer, page, K/V, head, token, dim)`. The same page id still works in every layer. Each head's tokens become contiguous and a layer touches only its own slab.
+
+### A. Transactional steps and fenced reclamation (established)
+- **Problem:** the abort corruption, aliasing and leak above, plus reuse races once execution is asynchronous.
+- **Design:** `reserve -> submit -> commit | abort`. Lengths advance only at commit. Freed pages sit in quarantine until the GPU fence of their last reader passes. Ids come only from the core. One engine thread owns the core, and others submit through a channel, so there are no locks to get wrong.
+- **Success:** all four defects become regression tests. Zero invariant violations in 10 million simulated steps with faults.
+- **Cost:** medium, about 1,200 lines of Rust.
+
+### B. Direct paged decode kernel (established)
+- **Problem:** two full-history copies per step.
+- **Design:** one thread block per (sequence, KV head), serving all query heads in its group. Table, lengths and offsets live in fixed device buffers and receive small deltas. Prefill keeps PyTorch SDPA on a bounded scratch buffer: it is compute-bound and already well served.
+- **Success:** within 10% of `flash_attn_with_kvcache` on the same pages. Zero gather and `cat` in decode.
+- **Cost:** medium-high, about 700 lines. **If it misses, adopt FlashAttention's kernel** and keep ours as the reference oracle.
+
+### C. CPU-golden numerics (N2)
+- **Problem:** a custom kernel ends exact parity with `DynamicCache`, and the cloud has no GPU.
+- **Design:** kernel bodies compile under both NVRTC and a host C++ compiler. Fp32 accumulation, explicit FMA, a shared polynomial `exp`, reduction in logical token order.
+- **Success:** identical output hashes on CPU and 4070, and across page placement, batch mix, sharing and swap.
+- **Cost:** medium. **Risk:** the fixed order may cost speed. Accept up to 5%, otherwise make it a verification mode.
+
+### D. Continuous batching with CUDA graphs (established)
+- **Problem:** weakness 1, plus host launch cost.
+- **Design:** decode-first scheduling, chunked prefill, admission with a free-page reserve, one graph per batch-size bucket. Models plug in through the transformers attention interface, so no model code is reimplemented.
+- **Success:** bandwidth efficiency (floor / measured step time) of at least 0.70 at B=32, L=512. Today on GPT-2 at batch 1: vLLM 0.81, HF 0.32, fused 0.27, default 0.17, with the timing caveat above.
+- **Cost:** high, about 1,500 lines.
+
+### E. Refcounted sharing, copy-on-write, prefix-packed decode (established)
+- **Problem:** duplicated prompt memory and repeated reads of the same bytes.
+- **Design:** hash chain over full pages, with tokens compared on every hit so a collision cannot leak data. Copy-on-write on a shared tail. Packs are derived from equal physical page ids in the table, so forks and parallel samples benefit without a prefix tree.
+- **Success:** at least 1.5x decode throughput over sharing without packing on the workload above. Below that, ship sharing and drop packing.
+- **Cost:** sharing medium, packing high.
+
+### F. Generation-tagged pages (N1)
+- **Problem:** stale mappings silently leak one request's context into another. A fuzzing study found seven state-corruption or isolation bugs across vLLM and SGLang [10].
+- **Design:** table entries carry a 32-bit generation. The kernel compares it with the page's current one. A mismatch returns NaN and sets a fault word that is read back with the sampled token, so the request fails instead of answering wrongly.
+- **Limits:** it does not catch wrong prefix matches (E's token check does) or corrupted KV values.
+- **Success:** 100% of injected stale-mapping faults caught, at most 1% step-time cost. **Cost:** low once B exists.
+
+### G. Swap or recompute by measured cost (established)
+- **Problem:** pool exhaustion currently just raises.
+- **Design:** evict cached pages first, then preempt the newest request. Swapping 1,024 Qwen3-0.6B tokens takes about 10 ms each way at 12 GB/s [model], so I expect swap to beat recompute here. Calibrate at startup.
+- **Success:** at 2x oversubscription every request completes with bits identical to an uncontended run. **Cost:** medium.
+
+## 4. Roadmap
+
+Times are rough estimates of my own working time, including test iterations. Your GPU sessions are extra.
+
+- **Phase 0. Honest baseline (20-30 min).** Fix the defects and credibility debt. uv workspace with lockfile and separate `cpu` / `cu13` extras. Merge, trim and correct the CLI. *Accept:* each defect has a test that failed first.
+  - **GPU session 1:** profile TinyLlama, benchmark 1k-4k contexts, compare the two layouts, prove a CuPy kernel replays inside `torch.cuda.graph`.
+- **Phase 1. Core and simulator (60-90 min, CPU only).** A, plus the Sim backend. *Accept:* A's criteria; mutation testing leaves no unexplained survivor in the allocator.
+- **Phase 2. Kernels (60-90 min, CPU; needs session 1's layout result).** B, C and F on the Host backend. NVRTC compiles for sm_89 in CI, which needs no GPU [11]. *Accept:* sanitizer-clean, error bounds met, golden hashes stored.
+  - **GPU session 2:** hash equality, then the FlashAttention comparison. Decides B.
+- **Phase 3. Engine (60-90 min; needs 1 and 2).** D, plus sharing and copy-on-write from E. *Accept:* simulated traces pass.
+  - **GPU session 3:** efficiency target and external baselines.
+- **Phase 4. Pressure (30-45 min; needs 3).** G. *Accept:* the oversubscription criterion.
+- **Phase 5. Prefix packing (45-60 min; needs 3).** Second half of E, only if session 3 shows KV reads dominating step time.
+- **Phase 6. Write-up (20-30 min).** README, results, negative results, prior-art comparison.
+
+Phases 0 to 3 already make a credible release. Stop there if later gates fail.
+
+## 5. Testing strategy
+
+- **Status is three-valued:** passed, failed, **not run**. GPU results are stored in an attestation holding the commit, device, driver and a hash of all GPU-relevant files. If that hash changes, CI reports "GPU unverified" and release is blocked. CPU runs can never overwrite it.
+- **Deterministic simulation:** the real scheduler and allocator run from one seed. Each simulated KV slot stores its provenance (request, position, layer), so any wrong read is caught exactly.
+- **Injected faults:** abort at any layer, OOM, cancellation, delayed fences, failed swap, and forced collisions by truncating hashes to 4 bits.
+- **Properties:** proptest state machines for sequences of operations. Kani proofs of refcount and free-list invariants on very small pools.
+- **Kernels on CPU:** address and undefined-behaviour sanitizers, plus thread-order shuffling to expose order dependence.
+- **Numerics:** compare against an fp64 oracle with a stated error bound. Include large-magnitude logits, near-ties, fp16 extremes, length 1 and page boundaries.
+- **Metamorphic, on GPU:** same request, different placement, neighbours, sharing or preemption must give the same attention bits. Full-model bits are *measured*, not promised, since library matmuls can vary with batch shape.
+- **Debug mode:** freed pages are filled with NaN, so any stale read is loud.
+- **Regression:** CPU tests gate on exact work counts (launches, bytes, uploads), never on shared-runner timings.
+
+## 6. Benchmark strategy
+
+- **Baselines:** transformers continuous batching, nano-vLLM, vLLM (default and batch-invariant), PageForge 0.2, and PAT if it builds. Same model, dtype, prompts, KV byte budget and clock.
+- **Models:** Qwen3-0.6B primary (public numbers on this GPU), TinyLlama, and GPT-2 for continuity.
+- **Workloads:** the nano-vLLM random-length set, shared prefix, parallel sampling, Poisson arrivals, 2x oversubscription, and an adversarial mix of long prompts with short decodes.
+- **Metrics:** output tok/s, TTFT and inter-token P50/P99, goodput under a latency target, **peak device memory including scratch**, bytes read per token, bandwidth efficiency.
+- **Method:** protocol committed first, rotated order, confidence intervals over trials rather than steps, clocks, power and temperature logged, thermally throttled runs discarded by a preset rule.
+- **Expectation:** parity with nano-vLLM within 10% on random traffic, clear wins only on shared-prefix traffic. Losses get published.
+
+## 7. Risks and rejections
+
+### Main risks
+- CuPy launches may not capture cleanly in torch graphs. PyTorch does not track their memory [12]. Session 1 settles this. The fallback is NVIDIA's `cuda.core`.
+- Our decode kernel may lose to FlashAttention. The fallback is stated in B.
+- Scope creep into a general engine. Limits: one GPU, greedy and basic sampling, two model families, no HTTP server.
+- N1 may be less new than it looks. It is still worth having as engineering.
+
+### Rejected
+- **Systolic execution:** decode does about 1 FLOP per byte read, while this GPU can do roughly 70. Rearranging compute does not reduce DRAM reads. Tiling matters for prefill, where SDPA already does it.
+- **CUDA Tile kernels for now:** Ada is supported [13], but they cannot share source with the CPU build. Revisit for packing.
+- **VMM-backed KV (vAttention style):** its gain is unmodified kernels, which B makes unnecessary. It also shares only at 2 MB granularity and cannot be tested without a GPU.
+- **Buddy or extent allocation, defragmentation:** random page order already reads at full copy speed, so contiguity buys nothing.
+- **Mixed page sizes:** internal waste is 2.6% at page size 16.
+- **KV quantisation or token eviction:** they change outputs and need a quality study. Different project.
+- **Speculative decoding, multi-GPU, disaggregation, LoRA, a PyTorch C++ extension.**
+
+## Working assumptions
+
+Defaults chosen so work can start. Edit this section to change them.
+
+1. Validation machine: the 8 GB laptop RTX 4070 recorded in `benchmarks/results/`. A desktop card changes the floors and targets.
+2. Primary model: Qwen3-0.6B, with TinyLlama and GPT-2 secondary.
+3. Phase 0 may change the public API: callers can no longer choose `seq_id`, and fused scatter becomes the default. Both go in the changelog.
+
+## Sources
+1. [HF continuous batching architecture](https://huggingface.co/docs/transformers/continuous_batching_architecture), [HF paged attention](https://huggingface.co/docs/transformers/main/en/paged_attention)
+2. [nano-vLLM](https://github.com/GeeeekExplorer/nano-vllm), a single published run
+3. [vAttention, ASPLOS '25](https://apanwariisc.github.io/publications/asplos-2025-vattention/vattention-asplos25.pdf)
+4. [PAT](https://arxiv.org/html/2511.22333v3), also [Hydragen](https://arxiv.org/abs/2402.05099)
+5. [CUTLASS decode attention](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_blackwell_attention_decode.html), [Triton attention anatomy](https://arxiv.org/pdf/2511.11581) (search summaries only)
+6. [vLLM batch invariance](https://docs.vllm.ai/en/latest/features/batch_invariance.html), [Vosti](https://arxiv.org/pdf/2609.38981)
+7. [2508.01002](https://arxiv.org/pdf/2508.01002), [2612.12029](https://arxiv.org/pdf/2612.12029) (search summaries only)
+8. [KVGuard](https://arxiv.org/html/2611.06138) (excerpts read)
+9. [BlockJack](https://arxiv.org/pdf/2611.25945) (excerpts read)
+10. [GRIEF fuzzing study](https://arxiv.org/html/2605.11202)
+11. [NVRTC documentation](https://docs.nvidia.com/cuda/archive/13.0.3/nvrtc/index.html)
+12. [torch.cuda.graph](https://docs.pytorch.org/docs/stable/generated/torch.cuda.graph.html)
+13. [CUDA Tile IR stability](https://docs.nvidia.com/cuda/tile-ir/latest/sections/stability.html) (search summary only)
