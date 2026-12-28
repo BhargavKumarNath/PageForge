@@ -68,11 +68,11 @@ def test_gpt2_logits_identical_with_fused_scatter(gpt2, prompt):
     got = _greedy(model, ids, cache, 50)
     assert (ref - got).abs().max().item() == 0.0
     # The pool must hold exactly what the unfused cache stores.
-    plain = PagedKVCache(pool=_pool(model))
+    plain = PagedKVCache(pool=_pool(model), fused_scatter=False)
     _greedy(model, ids, plain, 50)
     n = cache.get_seq_length()
     from pageforge.kernels import gather_kv
 
-    for a, b in ((cache, plain),):
-        assert torch.equal(gather_kv(a.pool.pool_k, a.page_ids, n), gather_kv(b.pool.pool_k, b.page_ids, n))
-        assert torch.equal(gather_kv(a.pool.pool_v, a.page_ids, n), gather_kv(b.pool.pool_v, b.page_ids, n))
+    for side in ("pool_k", "pool_v"):
+        a, b = (gather_kv(getattr(c.pool, side), c.page_ids, n) for c in (cache, plain))
+        assert torch.equal(a, b)

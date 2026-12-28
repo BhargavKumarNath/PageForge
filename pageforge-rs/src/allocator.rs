@@ -45,8 +45,8 @@ impl fmt::Display for AllocError {
 
 impl std::error::Error for AllocError {}
 
-/// Work counter for the complexity test: page entries examined by `free`. Counting work keeps the test exact
-/// on any machine, where a timing threshold would not be.
+// Work counter for the complexity test: page entries examined by `free`. Counting work keeps the test exact
+// on any machine, where a timing threshold would not be.
 #[cfg(test)]
 thread_local!(static PAGE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
@@ -104,29 +104,26 @@ impl PageAllocator {
         Ok(pages)
     }
 
-    /// Return pages to the free list. Validates every id before changing
-    /// anything, so a bad id (or a duplicate within `ids`) leaves the
-    /// allocator untouched. O(1) per page.
+    /// Return pages to the free list. A bad id (or a duplicate within `ids`)
+    /// leaves the allocator untouched. O(1) per page: clearing `in_use` while
+    /// validating is what exposes a duplicate, and an error restores it.
     pub fn free(&mut self, ids: &[PageId]) -> Result<(), AllocError> {
-        let mut seen = Vec::with_capacity(ids.len());
-        for &p in ids {
-            let i = p as usize;
-            if i >= self.in_use.len() {
-                return Err(AllocError::InvalidPage(p));
+        for (n, &p) in ids.iter().enumerate() {
+            count_page_visit();
+            let err = match self.in_use.get_mut(p as usize) {
+                None => AllocError::InvalidPage(p),
+                Some(false) => AllocError::DoubleFree(p),
+                Some(used) => {
+                    *used = false;
+                    continue;
+                }
+            };
+            for &q in &ids[..n] {
+                self.in_use[q as usize] = true;
             }
-            let duplicate = seen.iter().any(|&q| {
-                count_page_visit();
-                q == p
-            });
-            if !self.in_use[i] || duplicate {
-                return Err(AllocError::DoubleFree(p));
-            }
-            seen.push(p);
+            return Err(err);
         }
-        for &p in ids {
-            self.in_use[p as usize] = false;
-            self.free_list.push_back(p);
-        }
+        self.free_list.extend(ids);
         Ok(())
     }
 
@@ -343,6 +340,7 @@ mod tests {
         let q = a.alloc(1).unwrap();
         assert_eq!(a.free(&[q[0], q[0]]), Err(AllocError::DoubleFree(q[0])));
         assert_eq!(a.free(&[99]), Err(AllocError::InvalidPage(99)));
+        assert_eq!(a.free(&[q[0], 99]), Err(AllocError::InvalidPage(99)));
         assert!(a.is_in_use(q[0]));
         assert_eq!(a.free_count(), 3);
     }

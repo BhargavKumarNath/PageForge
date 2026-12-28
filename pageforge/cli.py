@@ -334,7 +334,7 @@ def run(
     mdl   = GPT2LMHeadModel.from_pretrained(model).cuda().half().eval()
     ids   = tok(prompt, return_tensors="pt").input_ids.cuda()
     pool  = PagedPool.for_model(mdl.config, n_pages=pages, page_size=page_size)
-    cache = PagedKVCache(pool=pool, seq_id=0)
+    cache = PagedKVCache(pool=pool)
 
     import torch as _t
     generated = ids.clone()
@@ -817,7 +817,7 @@ def bench_latency(
     hf_t = _measure(DynamicCache)
     pool  = PagedPool.for_model(mdl.config, n_pages=pages, page_size=page_size)
     console.print("[cyan]Measuring PageForge PagedKVCache...[/cyan]")
-    pf_t = _measure(lambda: PagedKVCache(pool=pool, seq_id=0))
+    pf_t = _measure(lambda: PagedKVCache(pool=pool))
 
     overhead = (_pct(pf_t, .50) - _pct(hf_t, .50)) / _pct(hf_t, .50) * 100
 

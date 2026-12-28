@@ -35,6 +35,7 @@ def _pool(model, n_pages=256, page_size=16):
 
 @pytest.mark.parametrize("prompt", PROMPTS)
 def test_logits_match_dynamic_cache_exactly_over_50_steps(gpt2, prompt):
+    """The per-layer path. tests/test_fused_scatter.py covers the default, fused path."""
     from transformers import DynamicCache
 
     from pageforge.cache import PagedKVCache
@@ -42,7 +43,7 @@ def test_logits_match_dynamic_cache_exactly_over_50_steps(gpt2, prompt):
     model, tok = gpt2
     ids = tok(prompt, return_tensors="pt").input_ids.cuda()
     ref = _greedy(model, ids, DynamicCache(), 50)
-    cache = PagedKVCache(pool=_pool(model))
+    cache = PagedKVCache(pool=_pool(model), fused_scatter=False)
     got = _greedy(model, ids, cache, 50)
     assert (ref - got).abs().max().item() == 0.0
     assert cache.get_seq_length() == ids.shape[1] + 49
@@ -115,17 +116,17 @@ def test_free_returns_pages_for_reuse(gpt2):
     from pageforge.cache import PagedKVCache
 
     model, tok = gpt2
-    pool = _pool(model, n_pages=8)
+    pool = _pool(model, n_pages=3)  # 8 + 39 = 47 tokens fill it, so b can only run on the pages a gave back
     ids = tok(PROMPTS[0], return_tensors="pt").input_ids.cuda()
     a = PagedKVCache(pool=pool)
     _greedy(model, ids, a, 40)
-    held = set(a.page_ids)
-    assert set(a.free()) == held
-    assert pool.free_pages() == 8
+    held = a.page_ids
+    assert len(held) == 3 and pool.free_pages() == 0
+    assert a.free() == held
     assert a.free() == []  # idempotent
     b = PagedKVCache(pool=pool)
     _greedy(model, ids, b, 40)
-    assert set(b.page_ids) <= held | set(range(8))
+    assert sorted(b.page_ids) == sorted(held)
     with pytest.raises(RuntimeError, match="freed"):
         _greedy(model, ids, a, 1)
 

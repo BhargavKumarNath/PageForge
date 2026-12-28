@@ -175,3 +175,108 @@ def test_logits_match_dynamic_cache(model, fused, page_size):
     cache = PagedKVCache(_pool(model, page_size=page_size), fused_scatter=fused)
     assert torch.equal(ref, _greedy(model, ids, cache, 20))
     assert len(cache.page_ids) == -(-cache.get_seq_length() // page_size)
+
+
+def test_a_caller_cannot_choose_the_sequence_id(model):
+    from pageforge.cache import PagedKVCache
+
+    with pytest.raises(TypeError):
+        PagedKVCache(_pool(model), seq_id=0)
+
+
+@pytest.mark.parametrize("where", ["last_layer", "lm_head"])
+def test_step_context_covers_failures_after_the_last_cache_update(model, fused, where):
+    from transformers import DynamicCache
+
+    from pageforge.cache import PagedKVCache
+
+    ids = _prompt(6)
+    ref = _greedy(model, ids, DynamicCache(), 5)
+    cache = PagedKVCache(_pool(model), fused_scatter=fused)
+    got, x = [], ids
+    for step in range(5):
+        if step == 2:
+            block = _blocks(model)[-1] if where == "last_layer" else model.lm_head
+
+            def hook(*_):
+                handle.remove()
+                raise _Injected
+
+            handle = block.register_forward_hook(hook)
+            with pytest.raises(_Injected), cache.step():
+                _step(model, cache, x)
+        with cache.step():
+            got.append(_step(model, cache, x))
+        x = got[-1].argmax().view(1, 1)
+    assert torch.equal(ref, torch.stack(got))
+
+
+def test_dropping_a_cache_frees_it_without_waiting_for_gc(model):
+    from pageforge.cache import PagedKVCache
+
+    pool = _pool(model)
+    cache = PagedKVCache(pool)
+    _step(model, cache, _prompt(4))
+    gc.disable()
+    try:
+        del cache
+        assert pool.used_pages() == 0
+    finally:
+        gc.enable()
+
+
+def test_freed_pages_are_reused_and_a_freed_cache_is_dead(model):
+    from pageforge.cache import PagedKVCache
+
+    pool = _pool(model, n_pages=3)  # exactly what one 12-token sequence needs, so b can only run on a's pages
+    a = PagedKVCache(pool)
+    _greedy(model, _prompt(7), a, 6)
+    held = a.page_ids
+    assert len(held) == 3 and pool.free_pages() == 0
+    assert a.free() == held
+    assert a.free() == []  # idempotent
+    b = PagedKVCache(pool)
+    _greedy(model, _prompt(8), b, 6)
+    assert sorted(b.page_ids) == sorted(held)
+    with pytest.raises(RuntimeError, match="freed"):
+        _step(model, a, _prompt(7))
+
+
+def test_pool_exhaustion_raises_and_the_sequence_survives(model):
+    from transformers import DynamicCache
+
+    from pageforge.cache import PagedKVCache
+
+    pool = _pool(model, n_pages=4)
+    ids = _prompt(9)
+    ref = _greedy(model, ids, DynamicCache(), 4)
+    a, blocker = PagedKVCache(pool), PagedKVCache(pool)
+    got = [_step(model, a, ids)]  # 2 pages, one free slot
+    _step(model, blocker, _prompt(10))  # the other 2 pages
+    got.append(_step(model, a, got[-1].argmax().view(1, 1)))
+    x = got[-1].argmax().view(1, 1)
+    with pytest.raises(MemoryError):
+        _step(model, a, x)
+    blocker.free()
+    for _ in range(2):
+        got.append(_step(model, a, x))
+        x = got[-1].argmax().view(1, 1)
+    assert torch.equal(ref, torch.stack(got))
+
+
+def test_interleaved_sequences_do_not_interfere(model):
+    from transformers import DynamicCache
+
+    from pageforge.cache import PagedKVCache
+
+    pool = _pool(model)
+    ids = [_prompt(20 + i, n=5 + i) for i in range(4)]
+    refs = [_greedy(model, i, DynamicCache(), 10) for i in ids]
+    caches, xs, got = [PagedKVCache(pool) for _ in ids], list(ids), [[] for _ in ids]
+    for _ in range(10):
+        for j, cache in enumerate(caches):
+            got[j].append(_step(model, cache, xs[j]))
+            xs[j] = got[j][-1].argmax().view(1, 1)
+    assert all(torch.equal(r, torch.stack(g)) for r, g in zip(refs, got))
+    owned = [p for c in caches for p in c.page_ids]
+    assert len(owned) == len(set(owned)) == pool.used_pages()

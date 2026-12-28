@@ -22,9 +22,13 @@ from __future__ import annotations
 
 import functools
 
-import cupy as cp
 import numpy as np
 import torch
+
+try:
+    import cupy as cp
+except ImportError:  # CPU-only install: importing is fine, launching raises
+    cp = None
 
 _SOURCE = r"""
 extern "C" __global__
@@ -78,6 +82,8 @@ def _as_cupy(x: torch.Tensor) -> cp.ndarray:
 
 
 def _check_pool(pool: torch.Tensor) -> None:
+    if cp is None:
+        raise RuntimeError("the paged kernels need CuPy: uv sync --extra cu13")
     if pool.dim() != 4 or not pool.is_cuda or not pool.is_contiguous():
         raise ValueError("pool must be a contiguous CUDA tensor (n_pages, page_size, n_cols, head_dim)")
     if pool.element_size() != 2:
