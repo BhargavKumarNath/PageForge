@@ -3,9 +3,9 @@
 ``CudaBackend`` compiles ``kernels/paged.cu`` with NVRTC. ``HostBackend`` compiles the same file with a C++ compiler
 and gives the same bits, so the engine and the kernels can be tested without a GPU.
 
-Everything a decode kernel looks up (lengths, tables, page generations, which sequence each batch row holds) lives in
-one int32 tensor, ``state``, at fixed addresses. The host changes it with small uploads, so a captured CUDA graph always
-reads current values.
+Everything a decode step looks up (lengths, tables, page generations, which sequence each batch row holds, its input
+token and how to sample the next one) lives in one int32 tensor, ``state``, at fixed addresses. The host changes it with
+small uploads, so a captured CUDA graph always reads current values.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import torch
 
 KERNELS = Path(__file__).resolve().parent / "kernels"
 CHUNK = 512  # keep equal to CHUNK in paged.cu
+SWAP_PAGES = 16  # copied to or from the host in one go
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ class Backend(abc.ABC):
         shape = (g.layers, g.pages, 2, g.heads, g.page_size, g.dim)
         self.pool = torch.zeros(shape, dtype=g.dtype, device=self.device)
         sizes = {"rows": slots, "lens": slots, "tables": slots * max_pages * 2, "gens": g.pages, "faults": slots}
+        sizes |= {"tokens": slots, "temperature": slots, "uniform": slots, "top_k": slots}  # by batch row
         self.offset: dict[str, int] = {}
         total = 0
         for name, size in sizes.items():
@@ -117,6 +119,9 @@ class Backend(abc.ABC):
 
     def _to_device(self, x: torch.Tensor) -> torch.Tensor:
         return x
+
+    def wait(self) -> None:
+        """Until everything queued so far is done."""
 
     # -- kernels --------------------------------------------------------------------------------------------------
 
@@ -166,8 +171,23 @@ class Backend(abc.ABC):
             self.pool[:, self._index(dst)] = self.pool[:, self._index(src)]
             self.work["page_copies"] += len(src)
 
+    def read_pages(self, pages: list[int]) -> list[torch.Tensor]:
+        """Host copy of whole pages, a few at a time so that it needs little device memory."""
+        self.work["swap_bytes"] += len(pages) * self.geometry.page_bytes
+        parts = [pages[i : i + SWAP_PAGES] for i in range(0, len(pages), SWAP_PAGES)]
+        return [self._to_host(self.pool[:, self._index(part)]) for part in parts]
+
+    def write_pages(self, pages: list[int], copy: list[torch.Tensor]) -> None:
+        self.work["swap_bytes"] += len(pages) * self.geometry.page_bytes
+        for i, part in enumerate(copy):
+            at = pages[i * SWAP_PAGES : (i + 1) * SWAP_PAGES]
+            self.pool[:, self._index(at)] = part.to(self.device, non_blocking=True)
+
+    def _to_host(self, x: torch.Tensor) -> torch.Tensor:
+        return x  # already a copy
+
     def poison(self, pages: list[int]) -> None:
-        """Debug mode: fill freed pages with NaN, so that a stale read is loud."""
+        """Debug mode: fill new pages with NaN, so that reading what was never written is loud."""
         if pages:
             self.pool[:, self._index(pages)] = float("nan")
 
@@ -189,6 +209,12 @@ class CudaBackend(Backend):
 
     def _to_device(self, x: torch.Tensor) -> torch.Tensor:
         return x.pin_memory().to(self.device, non_blocking=True)
+
+    def _to_host(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.empty(x.shape, dtype=x.dtype, pin_memory=True).copy_(x, non_blocking=True)
+
+    def wait(self) -> None:
+        torch.cuda.synchronize(self.device)
 
     def _launch(self, name: str, blocks: int, args: list) -> None:
         from pageforge.kernels.kv_cache import _as_cupy

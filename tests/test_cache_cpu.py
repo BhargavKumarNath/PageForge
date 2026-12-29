@@ -62,7 +62,10 @@ def _qwen3():  # like Llama, plus norms on the queries and keys, and a head_dim 
     )
 
 
-@pytest.fixture(scope="module", params=[_gpt2, _llama, _qwen3], ids=["gpt2", "llama_gqa", "qwen3"])
+MODELS = {"gpt2": _gpt2, "llama": _llama, "qwen3": _qwen3}
+
+
+@pytest.fixture(scope="module", params=MODELS.values(), ids=MODELS)
 def model(request):
     torch.manual_seed(0)
     return request.param().eval()
