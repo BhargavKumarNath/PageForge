@@ -390,6 +390,8 @@ impl Scheduler {
                 Room::Plan(plan) => return Some(self.run(Kind::Decode, &batch, plan)),
                 Room::Run(work) => return Some(Action::Run(work)),
                 Room::Retry => {}
+                // An older request holds the pages, and it is still in its prompt. It has to go on, or nobody will.
+                Room::Wait if self.idle()[0].0 < batch[0].0 => return None,
                 // Starting more requests now would take the pages this step is waiting for.
                 Room::Wait => return Some(Action::Wait),
             }

@@ -15,6 +15,7 @@ PageForge 2.0, Phases 0 to 4 of [the plan](docs/PAGEFORGE_2_PLAN.md).
 ### Fixed
 - Fused scatter silently fell back to two launches per layer on every model with rotary embeddings (Llama, Qwen3). Earlier "fused" timings for TinyLlama measure the fallback.
 - `uv sync --extra cu13` on native Windows lacked the CUDA headers CuPy needs.
+- With several steps open at once and no free page, a decode step of a newer request could wait for an older request that was still in its prompt, for ever. The older one now goes on. The engine runs one step at a time and never got there.
 - `PagedKVCache(pool, seq_id=0)` followed by `PagedKVCache(pool)` gave both caches the same pages.
 - A forward pass that failed between layers corrupted the cache for the retry: silently on the per-layer path, with an error on the fused path.
 - Dropping a cache without calling `free()` leaked its pages for the life of the pool.
