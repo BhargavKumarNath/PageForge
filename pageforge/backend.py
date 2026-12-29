@@ -221,8 +221,10 @@ class CudaBackend(Backend):
 
         cp = self._cp
         kinds = {int: cp.int32, float: cp.float32}
-        raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]
         with cp.cuda.Device(self.pool.device.index), cp.cuda.Stream.from_external(torch.cuda.current_stream()):
+            # Convert on torch's stream. On any other one, DLPack makes the streams wait for each other, and CUDA
+            # does not allow that while a graph is captured.
+            raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]
             self._kernel[name]((blocks,), (128,), raw)
         self.work["launches"] += 1
 
