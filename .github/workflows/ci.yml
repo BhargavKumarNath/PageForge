@@ -58,9 +58,14 @@ jobs:
       - run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
       - run: cargo kani -p pageforge-rs -j 4 --output-format terse
 
-  # Fails on any mutant the tests miss.
+  # Fails on any mutant the tests miss. Exit code 3 means that some mutants made the tests hang, which is not a pass
+  # either: the tests noticed them. It can hide a missed mutant, so the list decides.
   mutants:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     defaults:
       run:
         working-directory: pageforge-rs
@@ -70,7 +75,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants@27.1.0
-      - run: cargo mutants -j 2
+      - run: cargo mutants -j 2 --shard ${{ matrix.shard }}/3 || test $? -eq 2 -o $? -eq 3
+      - run: test ! -s mutants.out/missed.txt
 
   python:
     runs-on: ubuntu-latest
