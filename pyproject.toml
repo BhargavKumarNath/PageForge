@@ -21,7 +21,12 @@ dependencies = [
 # Exactly one of these is needed: they pull torch from different indexes.
 [project.optional-dependencies]
 cpu = ["torch>=2.14,<2.15"]
-cu13 = ["torch>=2.14,<2.15", "cupy-cuda13x>=14.2"]
+cu13 = [
+    "torch>=2.14,<2.15",
+    "cupy-cuda13x>=14.2",
+    # The CUDA headers that CuPy's NVRTC compiles against. torch brings them on Linux but not on Windows.
+    "nvidia-cuda-runtime>=13.0,<13.1",
+]
 
 [project.scripts]
 pageforge = "pageforge.cli:app"

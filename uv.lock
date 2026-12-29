@@ -741,6 +741,7 @@ cpu = [
 ]
 cu13 = [
     { name = "cupy-cuda13x" },
+    { name = "nvidia-cuda-runtime" },
     { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" } },
 ]
 
@@ -755,6 +756,7 @@ dev = [
 requires-dist = [
     { name = "cupy-cuda13x", marker = "extra == 'cu13'", specifier = ">=14.2" },
     { name = "numpy", specifier = ">=2.0" },
+    { name = "nvidia-cuda-runtime", marker = "extra == 'cu13'", specifier = ">=13.0,<13.1" },
     { name = "pageforge-rs", editable = "pageforge-rs" },
     { name = "rich", specifier = ">=13.0" },
     { name = "torch", marker = "extra == 'cpu'", specifier = ">=2.14,<2.15", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "pageforge", extra = "cpu" } },
