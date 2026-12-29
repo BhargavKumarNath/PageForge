@@ -15,9 +15,10 @@ Run it on the RTX 4070 with nothing else using the GPU, on mains power, from a c
 | `tests`: all test suites and the GPU attestation | 4 min | 1.5 GB |
 | `attention`: the decode kernel, its options, and FlashAttention | 2 min | 2.8 GB |
 | `gap`: session 1's open question | 2 min | 2.6 GB |
-| `engine`: step time against the bandwidth floor, and the packing gate | 3 min | 4.8 GB |
+| `engine`: step time against the bandwidth floor | 2 min | 4.8 GB |
 | `traffic`: throughput and latency against transformers | 6 min | 5.5 GB |
 | `pressure`: twice more KV than fits | 5 min | 3.5 GB |
+| `packing`: is reading shared pages once worth building? | 1 min | 3.0 GB |
 | Total, including model loads | **about 23 min** | **5.5 GB, plus about 0.5 GB of CUDA context** |
 
 The script caps its own allocations at 6.5 GB, so going over fails with an out-of-memory error instead of spilling into system memory. Models: GPT-2, TinyLlama-1.1B, Qwen3-0.6B, all used in session 1.
@@ -45,13 +46,12 @@ Session 1's rules were ambiguous in two places. This is the rule for every gate 
    - *Gate B:* `paged` / `flash` at most 1.10. Failed: the engine moves to FlashAttention's kernel and 256-token pages, and ours stays as the reference.
    - *Gate C:* `paged` / `fast` at most 1.05. Failed: the bit contract becomes a verification mode.
    - *Gate F:* `paged` / `no_tags` at most 1.01. Failed: tags stay on, and the write-up gives the cost.
-3. **`gap`. How far is the old cache path from `DynamicCache` now that fused scatter really runs?** GPT-2 and TinyLlama in fp16, method of session 1 (12-token prompt, 10 warm-up and 60 timed steps), 10 trials. The profiler must show one `paged_scatter_layers` launch per step, otherwise the result is void. Reported as the median over trials. No gate.
+3. **`gap`. How far is the old cache path from `DynamicCache` now that fused scatter really runs?** GPT-2 and TinyLlama in fp16, method of session 1 (12-token prompt, 10 warm-up and 60 timed steps), 10 trials. An untimed run counts how often the one-launch scatter ran. If it fell back even once, the result is void. Reported as the median over trials. No gate.
 4. **`engine`. How close is a batched decode step to the bandwidth floor?**
    - Qwen3-0.6B in bf16. Batch 1, 8 and 32. Random prompts of 480 tokens less half the batch, then 64 timed decode steps, so lengths average 512. CUDA graphs are on in every second step. Wall clock around `Engine.step`, which includes scheduling, uploads and reading the tokens back. 10 rounds, and the median step of each.
    - The floor is the time to read every weight that a step uses and the batch's KV (its actual lengths) once at 225 GB/s, the copy speed measured in November. The input embedding counts only if it is also the output layer.
    - *Gate D:* floor / step time at least 0.70 at batch 32 with graphs.
    - The same measurement for TinyLlama at batch 32 is reported.
-   - **Packing (Phase 5).** 32 requests share a 1024-token prefix and have about 128 tokens of their own. 10 rounds. In each, the profiler gives the decode kernel's GPU time per step without graphs (8 steps), and the wall clock gives the step time `T` with graphs (median of 16). Reading each shared page once would save at most `s = 1 - (1024 + 32 * 128) / (32 * 1152) = 86%` of the kernel's time `K`, so the speed-up is at most `T / (T - s * K)`. *Gate E:* that bound is at least 1.5, the gain the plan asks of packing. Failed or undecided: packing is not built.
 5. **`traffic`. What does a user get, next to transformers' own continuous batching?**
    - Qwen3-0.6B in bf16, greedy, end of text ignored, at most 32 requests at a time, 2.0 GB of KV for each engine. All requests arrive at once.
    - `random`: 96 requests, prompts of 16 to 512 tokens, outputs of 16 to 256, uniform, fixed seed. `shared`: 64 requests with one 1024-token prefix, 16 to 128 tokens of their own, 128 output tokens.
@@ -65,12 +65,18 @@ Session 1's rules were ambiguous in two places. This is the rule for every gate 
    - Every row of logits is hashed on the device (64 bits), including the ones that a preempted request computes again.
    - *Gate G:* with recomputation forced, with swapping forced, and with the calibrated choice: every request completes, all tokens and all hashes equal the reference. One difference fails it. The write-up then says how many rows differ.
    - Also reported, 3 trials in rotated order: total time of each of the three, the calibrated costs, and what the scheduler chose. Not a gate: how many requests give the same tokens with `exact=False`.
+7. **`packing`. Could reading shared pages once per batch pay off?** (Decides Phase 5.)
+   - Qwen3-0.6B in bf16. 32 requests share a 1024-token prefix and have about 128 tokens of their own.
+   - The wall clock gives the step time `T` with graphs: 10 rounds, median of 16 steps each. After that, the profiler gives the decode kernel's GPU time per step, `K`, without graphs: 10 rounds of 8 steps.
+   - Reading each shared page once would save at most `s = 1 - (1024 + 32 * 128) / (32 * 1152) = 86%` of `K`, so the speed-up is at most `T / (T - s * K)`.
+   - *Gate E:* that bound is at least 1.5, the gain the plan asks of packing. Failed or undecided: packing is not built.
 
 ## Rules
 
 - No question, count, length or threshold changes after seeing a result.
 - Clocks, temperature, power and throttle reasons are sampled five times a second throughout. Power readings above 200 W are sensor errors on this laptop and are marked, not deleted.
 - If more than 5% of a section's samples show thermal slowdown (reason bits 0x08, 0x20 or 0x40), the section is repeated once after a 60 s pause. Both attempts are kept, and the later one counts.
+- The profiler can stay attached to a process and slow it down. Only `packing` uses it, last, after its own wall-clock timings.
 - Every timing is stored raw.
 - The first run that completes counts. If a section fails, only that section is run again with `--only`, and both files are kept.
 

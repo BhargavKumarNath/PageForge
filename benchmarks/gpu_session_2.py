@@ -191,7 +191,20 @@ def section_attention(rounds=20, passes=10, geometries=None, cases=None) -> dict
 # -- 2. the gap session 1 could not measure -------------------------------------------------------------------------
 
 
-def section_gap(trials=10, warmup=10, steps=60, profile_steps=10) -> dict:
+def fused_scatters(model, prompt, pool, steps: int) -> list[bool]:
+    """Whether the one-launch scatter ran, for each call. False means that the cache fell back to other kernels."""
+    real, ran = s1.cache_module.scatter_kv_layers_fused, []
+
+    def counted(*args):
+        ran.append(bool(real(*args)))
+        return ran[-1]
+
+    with s1.patched(s1.cache_module, scatter_kv_layers_fused=counted):
+        s1.decode_times(model, prompt, PagedKVCache(pool), 0, steps)
+    return ran
+
+
+def section_gap(trials=10, warmup=10, steps=60) -> dict:
     out: dict = {"setup": {"trials": trials, "warmup": warmup, "steps": steps, "prompt_tokens": 12, "batch": 1}}
     for name in (GPT2, TINYLLAMA):
         s1.release_memory()
@@ -203,20 +216,17 @@ def section_gap(trials=10, warmup=10, steps=60, profile_steps=10) -> dict:
                 cache = DynamicCache() if variant == "dynamic" else PagedKVCache(pool)
                 raw[variant].append(s1.decode_times(model, prompt, cache, warmup, steps))
                 del cache
-        cache = PagedKVCache(pool)
-        summary = s1.summarise_gpu_events(s1.gpu_events(model, prompt, cache, warmup, profile_steps), profile_steps)
-        scatters = sum(v["per_step"] for n, v in summary["by_name"].items() if "paged_scatter_layers" in n)
+        scatters = fused_scatters(model, prompt, pool, steps=5)
         p50 = {v: [s1.median(t["gpu_ms"]) for t in runs] for v, runs in raw.items()}
         out[name] = {
-            "valid": scatters == 1,
-            "fused_scatters_per_step": scatters,
+            "valid": len(scatters) >= 5 and all(scatters),
+            "fused_scatters": scatters,
             "p50_ms": {v: estimate(x) for v, x in p50.items()},
             "gap_ms": estimate([a - b for a, b in zip(p50["paged"], p50["dynamic"])]),
-            "profiler": summary,
             "raw": raw,
             "peak_mb": s1.peak_mb(),
         }
-        del model, pool, cache
+        del model, pool
     return out
 
 
@@ -285,17 +295,6 @@ def timed_step(engine: Timed, ids: list[int]) -> float:
     return ms
 
 
-def kernel_ms(run, name: str) -> float:
-    """GPU milliseconds in kernels whose name has ``name`` in it, while ``run`` runs."""
-    from torch.profiler import ProfilerActivity, profile
-
-    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-        run()
-        s1.synchronize()
-    events = [e for e in prof.events() if e.device_type.name == "CUDA" and name in e.name]
-    return sum(e.time_range.end - e.time_range.start for e in events) / 1e3
-
-
 def step_times(engine: Timed, batch: int, rounds: int, steps: int, mean_tokens: int) -> dict:
     prompts = random_prompts(engine.model, [mean_tokens - steps // 2 - batch // 2] * batch, seed=batch)
     raw: dict[str, list] = {"graphs": [], "eager": [], "tokens": []}
@@ -323,34 +322,12 @@ def step_times(engine: Timed, batch: int, rounds: int, steps: int, mean_tokens: 
     return out
 
 
-def packing_bound(engine: Timed, batch: int, rounds: int, prefix: int, own: int, steps=16, profiled=8) -> dict:
-    """The most that reading shared pages once could speed up a step."""
-    (shared,) = random_prompts(engine.model, [prefix], seed=1000)
-    lengths = [own - batch // 2 - (steps + profiled) // 2] * batch
-    prompts = [shared + p for p in random_prompts(engine.model, lengths, seed=1001)]
-    saved = 1 - (prefix + batch * own) / (batch * (prefix + own))
-    raw: dict[str, list[float]] = {"step_ms": [], "kernel_ms": []}
-    for _ in range(rounds):
-        ids = start_batch(engine, prompts, steps + profiled + 1)
-        raw["step_ms"].append(s1.median([timed_step(engine, ids) for _ in range(steps)]))
-        engine.graphs = False
-        raw["kernel_ms"].append(
-            kernel_ms(lambda: [timed_step(engine, ids) for _ in range(profiled)], "paged_decode") / profiled
-        )
-        engine.graphs = True
-        for request in ids:
-            engine.cancel(request)
-    bounds = [t / (t - saved * k) for t, k in zip(raw["step_ms"], raw["kernel_ms"])]
-    share = estimate([k / t for t, k in zip(raw["step_ms"], raw["kernel_ms"])])
-    return {"saved_share_modelled": saved, "kernel_share": share, "bound": gate(bounds, at_least=1.5), "raw": raw}
-
-
-def section_engine(rounds=10, steps=64, batches=(1, 8, 32), mean_tokens=512, prefix=1024, own=128) -> dict:
+def section_engine(rounds=10, steps=64, batches=(1, 8, 32), mean_tokens=512) -> dict:
     out: dict = {"setup": {"rounds": rounds, "steps": steps}}
     for name, sizes in ((QWEN3, batches), (TINYLLAMA, batches[-1:])):
         s1.release_memory()
         model = s1.load(name, torch.bfloat16)
-        most = max(prefix + own, mean_tokens) + 2 * steps + batches[-1]
+        most = mean_tokens + 2 * (steps + batches[-1])
         pages = (batches[-1] + 1) * (mean_tokens + steps + batches[-1]) // 16
         engine = make_engine(Timed, model, pages, slots=batches[-1], max_tokens=most)
         engine.warm_up()
@@ -358,12 +335,10 @@ def section_engine(rounds=10, steps=64, batches=(1, 8, 32), mean_tokens=512, pre
             "weights_mb": weight_bytes(model) / 1e6,
             "steps": {str(batch): step_times(engine, batch, rounds, steps, mean_tokens) for batch in sizes},
         }
-        if name == QWEN3:
-            out["packing"] = packing_bound(engine, batches[-1], rounds, prefix, own)
         out[name]["peak_mb"] = s1.peak_mb()
         del model, engine
     decides = out[QWEN3]["steps"][str(batches[-1])]["graphs"]["efficiency"]["verdict"]
-    return out | {"gates": {"D": decides, "E": out["packing"]["bound"]["verdict"]}}
+    return out | {"gates": {"D": decides}}
 
 
 # -- 4. traffic, next to transformers -------------------------------------------------------------------------------
@@ -573,6 +548,60 @@ def section_pressure(trials=3, requests=24, slots=16, scale=1) -> dict:
     return out | {"seconds": seconds, "gates": {"G": verdict}, "peak_mb": s1.peak_mb()}
 
 
+# -- 6. is prefix packing worth building? ------------------------------------------------------------------------------
+
+
+def kernel_ms(run, name: str) -> float:
+    """GPU milliseconds in kernels whose name has ``name`` in it, while ``run`` runs."""
+    from torch.profiler import ProfilerActivity, profile
+
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        run()
+        s1.synchronize()
+    events = [e for e in prof.events() if e.device_type.name == "CUDA" and name in e.name]
+    return sum(e.time_range.end - e.time_range.start for e in events) / 1e3
+
+
+def section_packing(rounds=10, batch=32, prefix=1024, own=128, steps=16, profiled=8) -> dict:
+    """The most that reading shared pages once could speed up a step.
+
+    The profiler may stay attached to the process and slow it down. So this section comes last, and it measures all wall
+    times before it profiles anything.
+    """
+    s1.release_memory()
+    model = s1.load(QWEN3, torch.bfloat16)
+    spare = steps + profiled + batch
+    pages = (prefix + 2 * batch * (own + spare)) // 16
+    engine = make_engine(Timed, model, pages, slots=batch, max_tokens=prefix + own + 2 * spare)
+    engine.warm_up()
+    (shared,) = random_prompts(engine.model, [prefix], seed=1000)
+    lengths = [own - batch // 2 - steps // 2] * batch
+    prompts = [shared + p for p in random_prompts(engine.model, lengths, seed=1001)]
+    saved = 1 - (prefix + batch * own) / (batch * (prefix + own))
+    raw: dict[str, list[float]] = {"step_ms": [], "kernel_ms": []}
+
+    def in_batch(measure) -> float:
+        ids = start_batch(engine, prompts, spare)
+        value = measure(ids)
+        for request in ids:
+            engine.cancel(request)
+        return value
+
+    for _ in range(rounds):
+        raw["step_ms"].append(in_batch(lambda ids: s1.median([timed_step(engine, ids) for _ in range(steps)])))
+    engine.graphs = False
+    for _ in range(rounds):
+        run = in_batch(
+            lambda ids: kernel_ms(lambda: [timed_step(engine, ids) for _ in range(profiled)], "paged_decode")
+        )
+        raw["kernel_ms"].append(run / profiled)
+    bounds = [t / (t - saved * k) for t, k in zip(raw["step_ms"], raw["kernel_ms"])]
+    share = estimate([k / t for t, k in zip(raw["step_ms"], raw["kernel_ms"])])
+    bound = gate(bounds, at_least=1.5)
+    out = {"saved_share_modelled": saved, "kernel_share": share, "bound": bound, "raw": raw}
+    return out | {"gates": {"E": bound["verdict"]}, "peak_mb": s1.peak_mb()}
+
+
 # -- the runner -----------------------------------------------------------------------------------------------------
 
 SECTIONS = {
@@ -582,6 +611,7 @@ SECTIONS = {
     "engine": section_engine,
     "traffic": section_traffic,
     "pressure": section_pressure,
+    "packing": section_packing,  # last: it uses the profiler
 }
 
 

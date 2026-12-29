@@ -60,7 +60,6 @@ def on_cpu(monkeypatch):
         "release_memory": lambda: None,
         "peak_mb": lambda: 0.0,
         "load": _tiny_model,
-        "gpu_events": lambda *_: [("paged_scatter_layers", 0.0, 10.0)] * 2,
     }.items():
         monkeypatch.setattr(s1, name, value)
     monkeypatch.setattr(session, "BACKEND", CapturedBackend)
@@ -97,24 +96,45 @@ def test_attention_section(monkeypatch):
     assert gates["B"] == "void" and gates["C"] != "void"
 
 
-def test_gap_section():
-    out = session.section_gap(trials=2, warmup=1, steps=3, profile_steps=2)
+def test_gap_section(monkeypatch):
+    out = session.section_gap(trials=2, warmup=1, steps=3)
     json.dumps(out)
     assert out[s1.GPT2]["valid"] and len(out[s1.TINYLLAMA]["raw"]["paged"]) == 2
 
+    # What went unnoticed in session 1: the fused kernel declines, and the cache falls back.
+    monkeypatch.setattr(s1.cache_module, "scatter_kv_layers_fused", lambda *_: False)
+    assert not session.section_gap(trials=1, warmup=1, steps=2)[s1.TINYLLAMA]["valid"]
+
 
 @pytest.mark.cxx
-def test_engine_section(monkeypatch):
-    monkeypatch.setattr(session, "kernel_ms", lambda run, name: len(run()) * 0.001)
-    out = session.section_engine(rounds=2, steps=8, batches=(1, 4), mean_tokens=64, prefix=64, own=40)
+def test_engine_section():
+    out = session.section_engine(rounds=2, steps=8, batches=(1, 4), mean_tokens=64)
     json.dumps(out)
-    assert set(out["gates"]) == {"D", "E"}
+    assert set(out["gates"]) == {"D"}
     steps = out[s1.QWEN3]["steps"]
     assert set(steps) == {"1", "4"}
     for case in steps.values():
         assert 63 <= case["mean_length"] <= 66
         assert [len(t) for t in case["raw"]["graphs"] + case["raw"]["eager"]] == [4] * 4
-    assert out["packing"]["saved_share_modelled"] == pytest.approx(1 - (64 + 160) / 416)
+
+
+@pytest.mark.cxx
+@pytest.mark.parametrize(("share", "verdict"), [(0.9, "met"), (0.1, "failed")])
+def test_packing_section(monkeypatch, share, verdict):
+    calls = []
+
+    def timed_step(engine, ids, real=session.timed_step):
+        calls.append(engine.graphs)
+        real(engine, ids)
+        return 1.0
+
+    monkeypatch.setattr(session, "timed_step", timed_step)
+    monkeypatch.setattr(session, "kernel_ms", lambda run, name: share * sum(run()))
+    out = session.section_packing(rounds=2, batch=4, prefix=64, own=40, steps=3, profiled=2)
+    json.dumps(out)
+    assert out["saved_share_modelled"] == pytest.approx(1 - (64 + 160) / 416)
+    assert out["gates"] == {"E": verdict}
+    assert calls == [True] * 6 + [False] * 4, "all wall times come before the profiler"
 
 
 def test_weights_that_a_step_reads():
