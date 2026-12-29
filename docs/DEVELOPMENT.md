@@ -14,8 +14,11 @@ The spec is [PAGEFORGE_2_PLAN.md](PAGEFORGE_2_PLAN.md). Read it before changing 
 
 ## Working method
 - Reproduce a defect with a failing test before fixing it.
-- Work one phase at a time, in the order the spec gives. Stop at each GPU session and hand over one command to run.
-- Keep commits small, one concern each. No force pushes, no direct commits to `main`.
+- Work one phase at a time, in the order the spec gives. Do not wait for a GPU session unless the next step depends on its result. Keep an undecided part behind an interface that fits either outcome, and list in the spec what the GPU has not confirmed.
+- Combine waiting GPU work into as few runs as possible: protocol first, then one script started by one command.
+- A gate that fails is a result. Record it and take the fallback the spec names.
+- Keep commits small, one concern each. No force pushes, no direct commits to `main`. No co-author or tool attribution lines in commits or pull requests.
+- Keep one draft pull request open to `main`: CI runs only on pull requests and `main`.
 - Keep slow checks fast by splitting them into independent parts that run in parallel. Never skip or shorten a check that is needed for a reliable answer.
 
 ## Tooling

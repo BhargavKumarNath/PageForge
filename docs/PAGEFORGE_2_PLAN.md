@@ -2,7 +2,7 @@
 
 **Thesis.** Turn PageForge from a paged *store* that attention cannot read into a small, transactional KV memory manager with zero-copy batched decode, whose kernels can be proven correct on a CPU and confirmed bit for bit on the 4070.
 
-Evidence labels: **[measured]** = your recorded results or something I ran today; **[model]** = my arithmetic; **[source]** = linked at the end. Nothing here has been run on a GPU by me. Floors assume the laptop 4070 in your results (8 GB, 225 GB/s measured copy). A desktop 4070 has different limits.
+Evidence labels: **[measured]** = your recorded results or something I ran today; **[model]** = my arithmetic; **[source]** = linked at the end. GPU numbers come only from runs you made on the 4070. Floors assume the laptop 4070 in your results (8 GB, 225 GB/s measured copy). A desktop 4070 has different limits.
 
 ## 1. Current state
 
@@ -15,8 +15,10 @@ Evidence labels: **[measured]** = your recorded results or something I ran today
 ### Architectural weaknesses, by impact
 1. **No batching.** Each cache is batch 1, so N sequences stream the weights N times. For TinyLlama, 32 sequences at 1024 tokens have a floor of 12.5 ms per step batched and 297 ms round-robin: about 24x lost [model]. Nothing else in the repo matters as much.
 2. **Attention never reads pages.** Every step copies the full history twice (gather, then `cat`). Benchmarks stop near 119 tokens, which hides this. At B=32, L=1024 on Qwen3-0.6B each copy costs about 33 ms against a 22 ms floor for the whole step [model].
+   - **Corrected by session 1.** The copy arithmetic is GPU time, not step time. At batch 1 it predicts that the gap to `DynamicCache` grows by 3.1 ms from 1k to 4k tokens on Qwen3-0.6B. The measured gap is flat at about 8 ms. The likely reason is that the GPU idles for longer than it works at batch 1 (on TinyLlama 15 to 22 ms idle per profiled step, 10 to 12 ms busy), so extra copy time hides behind host launches. Qwen3 itself was not profiled. So copies are *not* what makes batch 1 slow today; launches are.
+   - The batched figure still stands as arithmetic: 66 ms of copies cannot hide behind a host that needs about 33 ms. It is not measured, and the case for B does not rest on it alone: B also removes the launches and the scratch memory of weakness 3 (measured: 463 MB extra at one 4096-token sequence).
 3. **Batching the current path would cancel the memory saving,** because the gather scratch is a second contiguous copy of the active KV. Reported "MB held" excludes that scratch.
-4. **Kernel arguments such as `tok_offset` are passed by value,** so a captured CUDA graph would replay stale offsets.
+4. **Kernel arguments such as `tok_offset` are passed by value,** so a captured CUDA graph would replay stale offsets. Confirmed in session 1.
 5. **No scheduler, refcounts, sharing, preemption or fences.** Freed pages are reusable immediately, which is only safe while everything runs on one stream.
 
 ### Defects confirmed today (real allocator and cache code, CPU stand-ins for the kernels)
@@ -35,7 +37,7 @@ Evidence labels: **[measured]** = your recorded results or something I ran today
 - `test_free_returns_pages_for_reuse` has an assertion that cannot fail (`<= held | set(range(8))` on an 8-page pool).
 - The vLLM comparison uses a different prompt and wall clock, against CUDA event timing for PageForge. vLLM is not "the floor" either: the weight-streaming floor for GPT-2 is about 1.10 ms and vLLM measured 1.35 ms.
 - The README leads with 8.5x capacity. Your own mixed-length sweep says 1.8x. Lead with 1.8x. It also still quotes 54 Python tests (now 91).
-- **Unexplained:** the fused path leaves a 0.70 ms gap on GPT-2 but 3.14 ms on TinyLlama. Launch overhead does not explain that. My first suspect is the blocking page-table upload each step. Profile before optimising.
+- **The fused path leaves a 0.70 ms gap on GPT-2 but 3.14 ms on TinyLlama.** Session 1 found that fused scatter had never run on TinyLlama: the kernel declined the tensors that rotary embeddings produce, and the cache silently used 44 per-layer launches. My first suspect, the page-table upload, was wrong. Fixed; the gap with the fused kernel running is still to be measured.
 - Packaging: no lockfile, an unpublished `pageforge-rs` dependency, CUDA 13 torch mixed with CUDA 12 CuPy.
 
 ## 2. Research findings
@@ -68,7 +70,7 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 
 **Stays:** Rust/PyO3 split, CuPy with NVRTC, gather/scatter, `PagedKVCache` (fixed, kept as compatibility path and oracle), dashboard (frozen, reads new JSON).
 
-**Changes:** pool layout moves from token-major rows to per-layer slabs `(layer, page, K/V, head, token, dim)`. The same page id still works in every layer. Each head's tokens become contiguous and a layer touches only its own slab.
+**Changes:** pool layout moves from token-major rows to per-layer slabs `(layer, page, K/V, head, token, dim)`. Session 1 decided this: 0.56x to 0.63x the read time in the three batched cases, 1.06x for a single 4096-token sequence, which is accepted because the engine is batched. The same page id still works in every layer. Each head's tokens become contiguous and a layer touches only its own slab.
 
 ### A. Transactional steps and fenced reclamation (established)
 - **Problem:** the abort corruption, aliasing and leak above, plus reuse races once execution is asynchronous.
@@ -119,8 +121,10 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 
 Times are rough estimates of my own working time, including test iterations. Your GPU sessions are extra.
 
+Work does not stop at a GPU session unless the next step depends on its result. Waiting GPU work is combined into as few runs as possible, and anything the GPU has not confirmed is listed as unconfirmed.
+
 - **Phase 0. Honest baseline (20-30 min).** Fix the defects and credibility debt. uv workspace with lockfile and separate `cpu` / `cu13` extras. Merge, trim and correct the CLI. *Accept:* each defect has a test that failed first.
-  - **GPU session 1:** profile TinyLlama, benchmark 1k-4k contexts, compare the two layouts, prove a CuPy kernel replays inside `torch.cuda.graph`.
+  - **GPU session 1 (done, 2026-12-29):** [results](../benchmarks/GPU_SESSION_1_PROTOCOL.md#results). Slabs win. CuPy kernels replay inside `torch.cuda.graph`. The TinyLlama gap is open by the protocol's rule, but a defect behind it was found and fixed. The gap does not grow from 1k to 4k tokens.
 - **Phase 1. Core and simulator (60-90 min, CPU only).** A, plus the Sim backend. *Accept:* A's criteria; mutation testing leaves no unexplained survivor in the allocator.
 - **Phase 2. Kernels (60-90 min, CPU; needs session 1's layout result).** B, C and F on the Host backend. NVRTC compiles for sm_89 in CI, which needs no GPU [11]. *Accept:* sanitizer-clean, error bounds met, golden hashes stored.
   - **GPU session 2:** hash equality, then the FlashAttention comparison. Decides B.
@@ -156,7 +160,7 @@ Phases 0 to 3 already make a credible release. Stop there if later gates fail.
 ## 7. Risks and rejections
 
 ### Main risks
-- CuPy launches may not capture cleanly in torch graphs. PyTorch does not track their memory [12]. Session 1 settles this. The fallback is NVIDIA's `cuda.core`.
+- CuPy launches capture and replay correctly in torch graphs (session 1). PyTorch does not track their memory [12], so every buffer they use must outlive the graph.
 - Our decode kernel may lose to FlashAttention. The fallback is stated in B.
 - Scope creep into a general engine. Limits: one GPU, greedy and basic sampling, two model families, no HTTP server.
 - N1 may be less new than it looks. It is still worth having as engineering.

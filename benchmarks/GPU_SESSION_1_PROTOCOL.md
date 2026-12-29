@@ -55,4 +55,72 @@ The first run also downloads the CUDA packages (about 3 GB) and models (GPT-2, T
 
 ## Deviations
 
-(none yet)
+Two runs on 2026-12-29, both complete: `20261229T162708Z-e4cd71c09.json` (run 1) and `20261229T163453Z-fa8a12c4b.json` (run 2).
+
+- **CUDA headers added by hand.** The Windows `cu13` install has no CUDA headers, so CuPy could not compile. `nvidia-cuda-runtime` 13.0.96 was installed next to it before the runs. It is now part of the `cu13` extra and `uv.lock`.
+- **Two runs instead of one.** The protocol asks for one. Both are kept and reported.
+- **Throttling.** The repeated `tests` section of run 1 was still throttled in 6.9% of its samples, above the 5% limit. It holds pass or fail results, no timings, so nothing is voided. All timing sections were at or below 2.0%.
+- **`graph` has no telemetry.** It takes 0.25 s and the sampler reads once a second. Its launch costs have no clock or temperature record.
+- **Impossible power readings.** 12 samples, all in `tests`, read exactly 590.01 W on a laptop GPU. They are sensor errors. No decision uses power.
+- **The `fused` variant was not fused on TinyLlama and Qwen3.** See the first result.
+
+## Results
+
+All numbers measured, run 1 / run 2, unless labelled.
+
+**`tests`.** 67 of 67 GPU tests passed in both runs.
+
+**1. `profile`: cause open by the protocol's rule, and the question was based on a false premise.**
+
+| | GPT-2 | TinyLlama |
+|---|---|---|
+| `DynamicCache` step | 6.47 / 5.64 ms | 19.70 / 19.00 ms |
+| Paged step | 8.00 / 6.68 ms | 26.19 / 25.07 ms |
+| Gap | 1.54 / 1.04 ms | 6.49 / 6.07 ms |
+| Relative overhead | +24% / +18% | +33% / +32% |
+| Relative overhead in the README, from November | +21% | +28% |
+
+- **Fused scatter never ran on TinyLlama.** The profiler shows 46 `paged_copy` launches per step (2 gathers, 44 per-layer scatters) and no `paged_scatter_layers` launch. On GPT-2 it shows the fused launch. The code explains it: for a single new token, rotary embeddings give K and V different strides on an axis of length 1, and the kernel's input check declined them. Fixed after the session. The same code, model code and transformers version produced the 3.14 ms in the README, so that figure almost certainly measures the fallback too [inferred, not profiled then].
+- **Share of the gap removed by each ablation:**
+
+| Ablation | Run 1 | Run 2 |
+|---|---|---|
+| Page table cached | -5% | -2% |
+| Gather skipped | -41% | 7% |
+| `cat` input contiguous | -93% | -26% |
+| Scatter skipped | 21% | 86% |
+| Sum | -118% | 65% |
+
+- **Run 1's shares are unusable.** Four of its 36 trials have medians of 39 to 46 ms, against 20 to 28 ms for the rest, and the protocol averages trials. Run 2 has none. (Not in the protocol, computed afterwards: with the median over trials, skipping scatter removes 84% in run 1 and 88% in run 2.)
+- **The 70% rule is ambiguous.** It asks what the ablations explain "together". Reading A, the sum of the four shares: 65%, so the cause is open. Reading B, the largest single ablation: 86%, so scatter explains the gap. The rule should have said which. The stricter reading A stands as the formal result.
+- **The page-table upload is not the cause.** Caching it made the step slightly slower in both runs, and it costs 0.05 ms of host time.
+- **Still open:** the TinyLlama gap with the fused kernel actually running. Not measured.
+
+**2. `contexts`: logits bit-identical everywhere (maximum difference 0.0).**
+
+| Model, tokens | `DynamicCache` | Paged | Gap |
+|---|---|---|---|
+| Qwen3-0.6B, 1024 | 32.58 / 32.96 ms | 40.55 / 40.78 ms | 7.97 / 7.82 ms |
+| Qwen3-0.6B, 2048 | 33.09 / 32.73 ms | 40.67 / 41.09 ms | 7.58 / 8.36 ms |
+| Qwen3-0.6B, 4096 | 33.17 / 32.72 ms | 40.68 / 40.70 ms | 7.51 / 7.98 ms |
+| TinyLlama, 1024 | 19.28 / 20.34 ms | 25.49 / 25.52 ms | 6.21 / 5.18 ms |
+| TinyLlama, 1900 | 19.08 / 20.80 ms | 25.24 / 27.79 ms | 6.16 / 7.00 ms |
+
+- **The gap does not grow with length.** Copy arithmetic predicts that the extra copy costs 1.0 ms more at 1024 tokens and 4.2 ms more at 4096 [model]. That did not show up in the step time. Even `DynamicCache`, which also copies the history once, stays flat.
+- The memory does grow: at 4096 tokens the paged path peaks 463 MB higher than `DynamicCache`, close to one full copy of the 470 MB of KV.
+- These steps also used the per-layer fallback on both models.
+
+**3. `layouts`: decision, slabs.** Outputs are bit-identical between layouts and within 1.5e-6 of the fp64 reference.
+
+| Slab time / token-major time | Run 1 | Run 2 |
+|---|---|---|
+| 32 x 256 (decides) | 0.627 | 0.631 |
+| 32 x 1024 (decides) | 0.610 | 0.613 |
+| 8 x 4096 (decides) | 0.556 | 0.560 |
+| 1 x 4096 | 1.060 | 1.066 |
+| Append | 1.035 | 0.989 |
+| Swap-out | 0.813 | 0.849 |
+
+Slabs read KV at 181 to 232 GB/s in the deciding cases, but at 58 to 59 GB/s for a single sequence, where only 8 thread blocks are active.
+
+**4. `graph`: decision, CuPy kernels inside `torch.cuda.graph`.** Every probe passed in both runs. A by-value offset keeps its captured value on replay, which confirms weakness 4 of the plan. 100 launches cost 1.48 / 1.59 ms of host time eagerly and 0.019 / 0.022 ms replayed.

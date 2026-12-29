@@ -12,10 +12,10 @@ Measured on an RTX 4070 Laptop GPU with GPT-2 small (fp16), on 2026-11-10:
 |---|---|
 | Capacity | About **1.8x** the sequences of a static 512-token layout in the same 302 MB, with mixed lengths of 16 to 512 tokens. Best case, when every sequence is short (59 tokens): 128 vs 15, or 8.5x |
 | Correctness | Logits **bit-identical** to Hugging Face `DynamicCache` (max abs diff **0.0**, 4 prompts x 50 greedy steps) |
-| Cost | Decode step P50 **+21%** over `DynamicCache` on GPT-2 (3.41 to 4.11 ms) and **+28%** on TinyLlama 1.1B, with fused scatter (the default) |
+| Cost | Decode step P50 **+21%** over `DynamicCache` on GPT-2 (3.41 to 4.11 ms) with fused scatter (the default). TinyLlama 1.1B: +28%, but without fused scatter, see [below](#gpu-session-1) |
 | Memory | 32 sequences at decode step 50 hold **75.5 MB** of pages, against 604.2 MB pre-allocated and 69.6 MB in `DynamicCache` |
 
-**GPU status: unverified.** These numbers predate the 2.0 work, which changed the cache, the allocator and the CUDA package set. `python benchmarks/gpu_record.py` reports whether the last GPU test run still matches the code.
+**GPU status: unverified.** These numbers predate the 2.0 work. All 67 GPU tests passed on 2026-12-29 (commit `fa8a12c`), but the code has changed since. `python benchmarks/gpu_record.py` reports whether the last GPU test run still matches the code.
 
 What comes next, and why: [`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md). What changed: [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -29,9 +29,19 @@ Protocol written first: [`benchmarks/PHASE4_PROTOCOL.md`](benchmarks/PHASE4_PROT
 
 **Fused scatter** (one kernel launch for all layers per decode step, pointers passed by value): GPT-2 paged decode p50 6.37 ms to 4.11 ms against 3.41 ms for HF DynamicCache, overhead +87% to +21%, a 76% smaller gap (trial range 0.62 to 0.75 ms). TinyLlama 1.1B (22 layers, 4 KV heads, GQA): 10.69 ms dynamic, 14.68 ms paged, 13.70 ms fused (+37% to +28%). Logits are bit-identical to DynamicCache for both models (max abs difference 0.0, 4 prompts x 50 steps).
 
-**Open question.** With fused scatter the remaining gap is 0.70 ms on GPT-2 but 3.14 ms on TinyLlama (difference of mean trial P50s). Launch overhead does not explain that. It has not been profiled yet; GPU session 1 does so.
+**Correction.** The remaining gap was 0.70 ms on GPT-2 but 3.14 ms on TinyLlama. GPU session 1 found why the two are not comparable: fused scatter never ran on TinyLlama, so its "fused" figure is the per-layer path with the scatters moved to the end of the step. Fixed, not yet re-measured.
 
 **vLLM** (0.33.0, isolated environment, GPT-2 fp16, batch 1, CUDA graphs on, `gpu_memory_utilization=0.5`): 1.35 ms per token (12 trials of (101 tokens minus 1 token) / 100, range 1.34 to 1.56). **Do not read this as a ratio against the PageForge numbers.** The two runs used different prompts, and vLLM was timed by wall clock over whole requests while PageForge was timed per step with CUDA events. vLLM also replays a captured CUDA graph with its own attention kernels, where PageForge runs eagerly through HF. It is not the floor for this GPU either: streaming GPT-2's weights once at the measured 225 GB/s takes about 1.10 ms (modelled). A comparison with the same prompts and the same clock is still to be run.
+
+## GPU session 1
+
+2026-12-29, two runs, native Windows 11, driver 621.24. Protocol, all results and deviations: [`benchmarks/GPU_SESSION_1_PROTOCOL.md`](benchmarks/GPU_SESSION_1_PROTOCOL.md#results). Measured, run 1 / run 2:
+
+- **Correctness:** logits bit-identical to `DynamicCache` on Qwen3-0.6B up to 4096 tokens and TinyLlama up to 1900.
+- **Pool layout:** one slab per layer reads KV in 0.56x to 0.63x the time of today's layout for batches of 8 and 32, and 1.06x for a single 4096-token sequence. PageForge 2.0 uses slabs.
+- **CUDA graphs:** CuPy kernels replay inside `torch.cuda.graph`. Launching 100 kernels costs 1.5 ms of host time eagerly and 0.02 ms replayed.
+- **Cost:** GPT-2 +24% / +18% over `DynamicCache`, TinyLlama +33% / +32%, Qwen3-0.6B about 8 ms on 33 ms, flat from 1k to 4k tokens. The TinyLlama and Qwen3 figures are for the per-layer fallback.
+- Absolute step times are 1.7x to 1.9x the November ones, `DynamicCache` included (TinyLlama 19 ms, 10.69 ms then). OS, driver and torch all differ and the cause was not isolated, so compare overheads, not milliseconds.
 
 ## Project history
 

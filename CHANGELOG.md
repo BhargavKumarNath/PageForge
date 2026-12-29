@@ -14,12 +14,17 @@ PageForge 2.0, Phases 0 and 1 of [the plan](docs/PAGEFORGE_2_PLAN.md).
 - `PagedPool.reserve` and `close_step` replace `ensure_capacity`. `free_pages()` counts pages that still wait for the GPU, because `reserve` can use them; `quarantined_pages()` counts those alone.
 
 ### Fixed
+- Fused scatter silently fell back to two launches per layer on every model with rotary embeddings (Llama, Qwen3). Earlier "fused" timings for TinyLlama measure the fallback.
+- `uv sync --extra cu13` on native Windows lacked the CUDA headers CuPy needs.
 - `PagedKVCache(pool, seq_id=0)` followed by `PagedKVCache(pool)` gave both caches the same pages.
 - A forward pass that failed between layers corrupted the cache for the retry: silently on the per-layer path, with an error on the fused path.
 - Dropping a cache without calling `free()` leaked its pages for the life of the pool.
 - Freeing n pages took O(n^2) time.
 - `record_tests.py` overwrote recorded GPU results when run without a GPU.
 - `pageforge demo` printed fixed text for savings and leaks, and `pageforge pool stress` reported sequence operations as pages.
+
+### Measured
+- [GPU session 1](benchmarks/GPU_SESSION_1_PROTOCOL.md#results) on the RTX 4070: 67 of 67 GPU tests passed. Per-layer slabs read KV in 0.56x to 0.63x the time of the current layout for batches of 8 and 32. CuPy kernels replay inside `torch.cuda.graph`.
 
 ### Added
 - Transactional steps, refcounted pages, prefix sharing in the core, and quarantine for freed pages until the GPU has passed their last fence.
