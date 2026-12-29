@@ -34,7 +34,7 @@ Session 1's rules were ambiguous in two places. This is the rule for every gate 
 
 ## Questions and fixed methods
 
-1. **`tests`. Does the 4070 compute what the CPU computes?** Every suite, including: the 32 golden hashes of the decode kernel, stale table entries, engine graphs against eager execution bit for bit, and the engine under failures. *Decision (C):* any differing golden hash means the CPU no longer vouches for the GPU. Then the sections below still run, and the plan's section C is reopened.
+1. **`tests`. Does the 4070 compute what the CPU computes?** Every suite (tests that need a C++ compiler are not run on that laptop; they ran on Linux), including: the 32 golden hashes of the decode kernel, stale table entries, engine graphs against eager execution bit for bit, and the engine under failures. *Decision (C):* any differing golden hash means the CPU no longer vouches for the GPU. Then the sections below still run, and the plan's section C is reopened.
 2. **`attention`. What does the decode kernel cost next to FlashAttention's, and what do its guarantees cost?**
    - One decode step of one layer: store the new K and V, attend over the whole history. A pass is 4 layers. bf16, pages in random order, KV geometry of Qwen3-0.6B (8 KV heads, 2 query heads each, dim 128) and TinyLlama (4, 8, 64).
    - Batch x tokens: 32 x 512, 32 x 2048, 8 x 2048 decide. 1 x 2048 is reported.
