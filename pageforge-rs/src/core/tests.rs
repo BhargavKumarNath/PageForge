@@ -295,11 +295,12 @@ fn a_shared_tail_is_copied_before_it_is_written() {
     // Reading is free, and so is a page the child does not grow into.
     let plan = c.reserve(&[(child, 0)]).unwrap();
     assert_eq!((plan.copies, &plan.seqs[0].pages, plan.seqs[0].after), (vec![], &vec![0, 1], written));
+    c.check_invariants().unwrap();
     c.abort(plan.step).unwrap();
 
     // Two tokens fit in the tail, the third needs a page of its own. The copy counts as a page too.
     let plan = c.reserve(&[(child, 3)]).unwrap();
-    assert_eq!((&plan.copies, &plan.seqs[0].pages), (&vec![(1, 2)], &vec![0, 2, 3]));
+    assert_eq!((&plan.copies, &plan.seqs[0].pages, plan.seqs[0].after), (&vec![(1, 2)], &vec![0, 2, 3], written));
     assert_eq!(pages(&c), (2, 0, 4));
     c.submit(plan.step).unwrap();
     c.abort(plan.step).unwrap();
@@ -376,6 +377,19 @@ fn pinned_pages_outlive_their_sequence_and_can_be_adopted() {
     assert!(c.unpin(1));
     c.retire(written).unwrap();
     assert_eq!(pages(&c), (4, 0, 0));
+}
+
+#[test]
+fn adopted_pages_wait_for_the_last_of_their_writers() {
+    let mut c = core(8);
+    let (a, b) = (c.create_seq(), c.create_seq());
+    step(&mut c, &[(b, 8)]);
+    let later = step(&mut c, &[(a, 4)]);
+    c.pin(a, 0).unwrap();
+    c.pin(b, 1).unwrap();
+    let pages = [c.pages_for(a).unwrap()[0], c.pages_for(b).unwrap()[1]];
+    let heir = c.adopt(&pages).unwrap();
+    assert_eq!(c.reserve(&[(heir, 1)]).unwrap().seqs[0].after, later);
 }
 
 #[test]

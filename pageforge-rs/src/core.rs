@@ -182,9 +182,9 @@ impl Core {
             return Err(CoreError::SequenceBusy(parent));
         }
         let pages = source.pages[..self.pages_needed(tokens)].to_vec();
-        let last_fence = source.last_fence;
-        self.pool.share(&pages, last_fence);
-        Ok(self.insert(Sequence { pages, len: tokens, last_fence, ..Sequence::default() }))
+        let fence = source.last_fence;
+        self.pool.share(&pages, fence);
+        Ok(self.insert(Sequence { pages, len: tokens, ..Sequence::default() }))
     }
 
     /// Keep page `index` of a sequence after the sequence is gone. It must be full, and pinned at most once: false if
@@ -217,10 +217,11 @@ impl Core {
         if !pages.iter().all(|p| self.pins.contains(p)) {
             return None;
         }
-        let last_fence = pages.iter().map(|&p| self.pool.last_use(p)).max().unwrap_or(0);
-        self.pool.share(pages, last_fence);
+        // They may come from different sequences. `reserve` looks at the last page, so that one has to know them all.
+        let fence = pages.iter().map(|&p| self.pool.last_use(p)).max().unwrap_or(0);
+        self.pool.share(pages, fence);
         let len = pages.len() * self.page_size;
-        Some(self.insert(Sequence { pages: pages.to_vec(), len, last_fence, ..Sequence::default() }))
+        Some(self.insert(Sequence { pages: pages.to_vec(), len, ..Sequence::default() }))
     }
 
     /// Drop a sequence and return the pages it held. If it is in an open step they are released when the step closes,
@@ -265,8 +266,9 @@ impl Core {
             if let Some(s) = self.seqs.get_mut(&seq) {
                 s.step = Some(step);
                 let kept = &s.pages[..s.pages.len() - usize::from(replaces.is_some())];
-                // A former holder of the tail may still be reading or writing it behind the committed tokens.
-                let tail = kept.last().map_or(0, |&p| self.pool.last_use(p));
+                // Whoever shared the pages with this sequence may still be writing them, and a former holder of the
+                // tail may still be busy behind the committed tokens. The last page knows of both.
+                let tail = s.pages.last().map_or(0, |&p| self.pool.last_use(p));
                 let pages = [kept, &new_pages].concat();
                 plan.seqs.push(PlannedSeq { seq, past_len: s.len, n_new, pages, after: s.last_fence.max(tail) });
             }

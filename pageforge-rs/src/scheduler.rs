@@ -174,10 +174,8 @@ enum Room {
     /// Pages were given back, or a request lost its place. Look again.
     Retry,
     Run(Work),
-    /// Pages are on their way.
+    /// Pages are on their way, or older requests need theirs first.
     Wait,
-    /// Only older requests hold pages. They go first.
-    Yield,
 }
 
 #[derive(Debug, Clone)]
@@ -393,7 +391,7 @@ impl Scheduler {
                 Room::Run(work) => return Some(Action::Run(work)),
                 Room::Retry => {}
                 // Starting more requests now would take the pages this step is waiting for.
-                Room::Wait | Room::Yield => return Some(Action::Wait),
+                Room::Wait => return Some(Action::Wait),
             }
         }
     }
@@ -406,7 +404,7 @@ impl Scheduler {
                     Room::Plan(plan) => return Some(self.run(Kind::Prefill, &chunk, plan)),
                     Room::Run(work) => return Some(Action::Run(work)),
                     Room::Retry => continue,
-                    Room::Wait | Room::Yield => return None,
+                    Room::Wait => return None,
                 }
             }
             // One prompt at a time, also if its chunk is in an open step.
@@ -460,13 +458,11 @@ impl Scheduler {
             match self.reserve(&copy) {
                 Room::Plan(plan) => return Some(Some(self.run(Kind::SwapIn, &copy, plan))),
                 Room::Retry => {}
-                other => {
+                // Nobody has to leave for it: the check above has found the pages. They are behind a fence.
+                Room::Run(_) | Room::Wait => {
                     self.free(seq);
                     self.set_state(id, state);
-                    return match other {
-                        Room::Run(work) => Some(Some(Action::Run(work))),
-                        _ => None,
-                    };
+                    return None;
                 }
             }
         }
@@ -521,15 +517,9 @@ impl Scheduler {
         }
         match self.idle().last() {
             Some(&(newest, len, _)) if newest > batch[0].0 => self.preempt(newest, len),
-            // Open steps hold the rest.
-            _ if !self.open.is_empty() => Room::Wait,
-            // It has the pool to itself, except for cached pages it uses too. One of them can be its tail, and then it
-            // would need another page only to copy it.
-            _ if self.queue().0 == 1 && self.index.len() > 0 => {
-                self.index.clear(&mut self.core);
-                Room::Retry
-            }
-            _ => Room::Yield,
+            // The pages belong to older requests or to open steps. If there are none, the request has the pool to itself,
+            // and `start` made sure that the pages it needs to go on are there.
+            _ => Room::Wait,
         }
     }
 
@@ -699,3 +689,6 @@ fn release(requests: &mut BTreeMap<RequestId, Request>, id: RequestId) -> Option
     let seq = *seq;
     Some((r, seq))
 }
+
+#[cfg(test)]
+mod tests;

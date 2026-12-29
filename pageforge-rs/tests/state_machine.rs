@@ -143,9 +143,9 @@ impl Model {
         }
     }
 
-    fn add(&mut self, len: usize, pages: Vec<PageId>, fence: Fence) -> SeqId {
+    fn add(&mut self, len: usize, pages: Vec<PageId>) -> SeqId {
         self.created += 1;
-        self.seqs.insert(self.created - 1, SeqModel { len, pages, freed: false, fence });
+        self.seqs.insert(self.created - 1, SeqModel { len, pages, freed: false, fence: 0 });
         self.created - 1
     }
 
@@ -168,7 +168,7 @@ impl Model {
 
     fn call(&mut self, call: &Call) -> Result<Reply, CoreError> {
         Ok(match call {
-            Call::Create => Reply::Seq(self.add(0, Vec::new(), 0)),
+            Call::Create => Reply::Seq(self.add(0, Vec::new())),
             Call::Fork(parent, tokens) => {
                 let s = self.live(*parent)?;
                 if *tokens > s.len {
@@ -181,7 +181,7 @@ impl Model {
                 let covering = s.pages.iter().zip((0..*tokens).step_by(self.page_size));
                 let pages: Vec<PageId> = covering.map(|(&p, _)| p).collect();
                 self.used(&pages, fence);
-                Reply::Seq(self.add(*tokens, pages, fence))
+                Reply::Seq(self.add(*tokens, pages))
             }
             Call::Pin(seq, index) => {
                 let s = self.live(*seq)?;
@@ -208,7 +208,7 @@ impl Model {
             Call::Adopt(pages) => Reply::Adopted(pages.iter().all(|p| self.pins.contains(p)).then(|| {
                 let fence = pages.iter().map(|&p| self.last_use(p)).max().unwrap_or(0);
                 self.used(pages, fence);
-                self.add(pages.len() * self.page_size, pages.clone(), fence)
+                self.add(pages.len() * self.page_size, pages.clone())
             })),
             Call::Free(seq) => {
                 let pages = self.live(*seq)?.pages.clone();
@@ -253,7 +253,7 @@ impl Model {
                     let old = replaced.get(&seq);
                     plan.copies.extend(old.map(|&p| (p, new[0])));
                     let kept: Vec<PageId> = s.pages.iter().copied().filter(|p| Some(p) != old).collect();
-                    let after = kept.last().map_or(0, |&p| self.last_use(p)).max(s.fence);
+                    let after = s.pages.last().map_or(0, |&p| self.last_use(p)).max(s.fence);
                     let pages = kept.iter().chain(&new).copied().collect();
                     plan.seqs.push(PlannedSeq { seq, past_len: s.len, n_new, pages, after });
                     reservations.push((seq, n_new, new));

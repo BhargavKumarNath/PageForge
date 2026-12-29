@@ -24,11 +24,19 @@ fn every_planted_bug_is_caught_and_its_seed_replays_it() {
 
 #[test]
 fn planted_bugs_are_caught_as_what_they_are() {
-    // Reading another request's KV shows up as a wrong read, not as a crash somewhere else.
-    for sabotage in [Sabotage::RetireAtSubmit, Sabotage::TrustPrefixHash, Sabotage::SkipPageCopy] {
-        let failure = run(2, 200_000, 4, sabotage).unwrap_err();
-        let caught = ["wrong read on page", "stale table", "token"].iter().any(|m| failure.message.starts_with(m));
-        assert!(caught, "{sabotage:?}: {}", failure.message);
+    // Reading another request's KV shows up as a wrong read, not as a crash somewhere else. A collision that nobody
+    // checks can also match one cached page twice in a row.
+    let read: &[&str] = &["wrong read on page", "stale table", "token"];
+    let twice: &[&str] = &["wrong read on page", "stale table", "token", "lists a page twice"];
+    for (sabotage, symptoms) in
+        [(Sabotage::RetireAtSubmit, read), (Sabotage::TrustPrefixHash, twice), (Sabotage::SkipPageCopy, read)]
+    {
+        // One shard: with more, thread timing decides which of several failures is reported.
+        for seed in 0..8 {
+            let failure = run(seed, 200_000, 1, sabotage).unwrap_err();
+            let caught = symptoms.iter().any(|m| failure.message.contains(m));
+            assert!(caught, "{sabotage:?}, seed {seed}: {}", failure.message);
+        }
     }
 }
 
