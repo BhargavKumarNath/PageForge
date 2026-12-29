@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-29T21:04:05+00:00",
+  "measured_at": "2026-12-29T21:11:12+00:00",
   "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
   "rust": {
     "passed": 82,
@@ -9,8 +9,8 @@
   },
   "python": {
     "collected": 421,
-    "passed": 271,
-    "failed": 20,
+    "passed": 291,
+    "failed": 0,
     "not_run": 130,
     "by_file": {
       "test_allocator": 17,
@@ -29,8 +29,8 @@
       "test_paged_gpu": 23,
       "test_pool": 6
     },
-    "exit_code": 1
+    "exit_code": 0
   },
-  "total_passed": 353,
+  "total_passed": 373,
   "total": 503
 }

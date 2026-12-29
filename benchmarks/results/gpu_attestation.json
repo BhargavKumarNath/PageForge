@@ -1,7 +1,11 @@
 {
-  "recorded_at": "2026-12-29T21:04:05+00:00",
-  "commit": "3aa27ef48020d61ea244225d0a28d534720067a6",
-  "dirty_files": [],
+  "recorded_at": "2026-12-29T21:11:12+00:00",
+  "commit": "d8eb8d6c339f118385ab7dfe283947807c0c5ae5",
+  "dirty_files": [
+    "M benchmarks/results/gpu_attestation.json",
+    " M benchmarks/results/tests.json",
+    " M dashboard/lib/measured/tests.json"
+  ],
   "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
   "vram_bytes": 8585216000,
   "sm": "sm_89",
@@ -13,11 +17,11 @@
   "python": "3.12.10",
   "platform": "Windows-11-10.0.26300-SP0",
   "gpu_tests": {
-    "passed": 104,
-    "failed": 20,
+    "passed": 124,
+    "failed": 0,
     "not_run": 0
   },
-  "files_sha256": "36cf02fc0f08bf87b8066fd18778a280538f8eb912f666aedb6bfda6c55a99df",
+  "files_sha256": "d13744cf338d589a07b2531d79c9b703dc81065bdeac0704f660a71e14f1ed07",
   "files": {
     "pageforge-rs/Cargo.lock": "7f6c3c618626c854e897849e1606d9a2d601704a7eb9353e9cd860b06996ecba",
     "pageforge-rs/Cargo.toml": "4d64ee7314035ab9104fdcd2344017569a89d83d9f7dc22894ecc03cd3312b57",
@@ -31,7 +35,7 @@
     "pageforge-rs/src/scheduler.rs": "a64acbff09639873bd7698d379a27066217d3bd499eec9d286c5e3c2fa55f27c",
     "pageforge-rs/src/scheduler/tests.rs": "0d190e5afbd7d8c47287c5d5bea978e3c17f9adbfd9c87580f3761dec01a4028",
     "pageforge/__init__.py": "56b5e91c3bb77ab933c25fd65eba883419bdc5691cc94cb9dc840e8f4e3674eb",
-    "pageforge/backend.py": "b73c3083d64de0a87ca3fa602003b3e5eb1b85b653f94332076ce8324a335c9d",
+    "pageforge/backend.py": "0ac3dba0f80857915bd79cc5b17dd73453dbdbb066b982fcc1cecdff3e5a5af2",
     "pageforge/bridge.py": "a29b7b9631a96934b46e1b586ecf9befcf5a9accac54c9025acac881055c2c34",
     "pageforge/cache.py": "add3b601d8d32dc8ca1a70f04656568c93a3dfc1ccce687d8c1cd6b4d145e086",
     "pageforge/engine.py": "dcfefa8790648559b3a65d19dc1849c1d5b48133a45f608735e50465bf99a051",
