@@ -44,7 +44,7 @@ THERMAL = 0x08 | 0x20 | 0x40  # HW slowdown, SW thermal slowdown, HW thermal slo
 
 
 class Telemetry:
-    """Samples clocks, temperature, power and throttle reasons once a second through one nvidia-smi process."""
+    """Samples clocks, temperature, power and throttle reasons at a fixed interval through one nvidia-smi process."""
 
     FIELDS = (
         "clocks.sm",
@@ -57,11 +57,11 @@ class Telemetry:
         "clocks_event_reasons.active",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, interval_ms: int = 1000) -> None:
         self.samples: list[dict] = []
         self.start = time.monotonic()
         query = f"--query-gpu={','.join(self.FIELDS)}"
-        cmd = ["nvidia-smi", "-i", "0", query, "--format=csv,noheader,nounits", "-lms", "1000"]
+        cmd = ["nvidia-smi", "-i", "0", query, "--format=csv,noheader,nounits", "-lms", str(interval_ms)]
         try:
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         except OSError:
