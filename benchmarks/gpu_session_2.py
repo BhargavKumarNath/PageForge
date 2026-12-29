@@ -437,7 +437,8 @@ def traffic_summary(began: float, tokens: list, stamps: list) -> dict:
         "first_token_ms": {n: float(np.percentile(first, p)) * 1e3 for n, p in percentiles.items()},
         "between_tokens_ms": {n: float(np.percentile(between, p)) * 1e3 for n, p in percentiles.items()},
         "peak_mb": s1.peak_mb(),
-        "raw_seconds": [[round(t - began, 5) for t in s] for s in stamps],
+        # When each token of each request arrived. One string per request keeps the file small.
+        "raw_ms": [" ".join(f"{(t - began) * 1e3:.1f}" for t in s) for s in stamps],
     }
 
 
