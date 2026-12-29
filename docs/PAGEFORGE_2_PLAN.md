@@ -151,6 +151,7 @@ Work does not stop at a GPU session unless the next step depends on its result. 
   - **Done on the CPU.** GPU session 2 confirms it or not, and decides B.
 - **Phase 3. Engine (60-90 min; needs 1 and 2).** D, plus sharing and copy-on-write from E. *Accept:* simulated traces pass, with the real scheduler and prefix index in place of the simulator's stand-ins.
   - **Done.** 10 million simulated steps with the real scheduler and prefix index, every fault kind and no violation: 2.4 million requests, 2.5 million hash collisions, 207 million KV slots checked, in 50 s.
+  - **A later CI run found a deadlock** (every run uses a new seed): with overlapping steps and no free page, a newer decoding request and an older one still in its prompt waited for each other. Fixed, with a regression test, and 60 million steps on another seed are clean. GPU session 2 is not affected: the engine runs one step at a time, and 60 million such steps on the old code found nothing.
 - **Phase 4. Pressure (30-45 min; needs 3).** G. *Accept:* the oversubscription criterion.
   - **Done on the CPU.**
   - **GPU session 2 (run 1 stopped by a bug, to be run again):** [protocol and results](../benchmarks/GPU_SESSION_2_PROTOCOL.md). Run 1 confirmed the golden hashes and the stale-entry check, and measured no gate. It combines what this plan first called sessions 2 and 3: golden hashes, gates B, C, D, F and G, the packing gate E, the open TinyLlama gap, and transformers as a baseline. About 23 minutes [model].

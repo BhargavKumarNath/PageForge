@@ -731,6 +731,19 @@ fn one_request_leaves_at_a_time() {
 }
 
 #[test]
+fn nobody_starts_while_the_oldest_waits_for_a_fence() {
+    let cost = Cost { page_copy: 0, ..config().cost };
+    let mut s = three_abreast(Config { swap_pages: 9, cost, ..config() });
+    let out = work(&mut s);
+    s.submit(out.plan.step).unwrap();
+    s.commit(out.plan.step, &[], &[]).unwrap();
+    assert!(s.cancel(2));
+    // The two pages behind the fence would do for this one, but requests 0 and 1 need both.
+    s.add(&[7, 7], 1, &[]).unwrap();
+    assert_eq!((s.next(), s.queue()), (Action::Wait, (2, 1)));
+}
+
+#[test]
 fn a_request_does_not_make_room_for_itself() {
     let mut s = three_abreast(config());
     // Requests 1 and 2 are busy. Request 0 has to wait for them, and it keeps its pages.
@@ -744,6 +757,27 @@ fn a_request_does_not_make_room_for_itself() {
 }
 
 /// `check_invariants` guards the simulator, so each of its own complaints is provoked once.
+/// Found by the simulator (replay 12527612639102971270). An older request can come back behind a newer one: it lost its
+/// place while the newer one was in an open step. Then neither had a page to go on, and each waited for the other.
+#[test]
+fn a_newer_request_out_of_pages_does_not_hold_up_an_older_prompt() {
+    let mut s = scheduler(Config { pages: 6, ..config() });
+    for (id, held) in [(0, 4), (1, 8)] {
+        assert_eq!(s.add(&[id; 8], 3, &[]), Ok(RequestId::from(id)));
+        let seq = s.core.create_seq();
+        let plan = s.core.reserve(&[(seq, held)]).unwrap();
+        let fence = s.core.submit(plan.step).unwrap();
+        s.core.commit(plan.step).unwrap();
+        s.core.retire(fence).unwrap();
+        s.set_state(RequestId::from(id), State::Running { seq, slot: id as usize, busy: false });
+    }
+    s.requests.get_mut(&1).unwrap().tokens.push(9);
+    s.check_invariants().unwrap();
+    assert_eq!(step(&mut s), (Prefill, vec![(0, 4, 4, true)]));
+    let (_, done) = drain(&mut s);
+    assert_eq!(done.iter().map(|f| (f.request, f.output.len())).collect::<Vec<_>>(), [(0, 3), (1, 3)]);
+}
+
 #[test]
 fn check_invariants_catches_each_kind_of_corruption() {
     type Corrupt = fn(&mut Scheduler);
