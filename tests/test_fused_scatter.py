@@ -17,7 +17,7 @@ def _pools(n_pages, page_size, n_layers, n_heads, head_dim, dtype):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("layout", ["contiguous", "hf_transposed"])
+@pytest.mark.parametrize("layout", ["contiguous", "hf_transposed", "rope"])
 @pytest.mark.parametrize("n_new,tok_offset", [(1, 0), (1, 37), (5, 14), (33, 0)])
 @pytest.mark.parametrize("head_dim", [64, 20])
 def test_matches_per_layer_scatter_bit_for_bit(dtype, layout, n_new, tok_offset, head_dim):
@@ -35,6 +35,8 @@ def test_matches_per_layer_scatter_bit_for_bit(dtype, layout, n_new, tok_offset,
         else:  # (1, T, H, D) viewed as (1, H, T, D): what a transformers attention layer produces
             k = torch.randn(1, n_new, n_heads, head_dim, device="cuda").to(dtype).transpose(1, 2)
             v = torch.randn(1, n_new, n_heads, head_dim, device="cuda").to(dtype).transpose(1, 2)
+            if layout == "rope" and n_new == 1:  # rotary embeddings leave K a different stride on the length-1 axis
+                k = k.contiguous().as_strided(k.shape, (1, head_dim, head_dim, 1))
         keys.append(k)
         values.append(v)
     for layer, (k, v) in enumerate(zip(keys, values)):

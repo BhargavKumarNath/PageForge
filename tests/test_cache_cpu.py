@@ -45,7 +45,24 @@ def _llama():  # grouped-query attention: 4 query heads, 2 KV heads
     )
 
 
-@pytest.fixture(scope="module", params=[_gpt2, _llama], ids=["gpt2", "llama_gqa"])
+def _qwen3():  # like Llama, plus norms on the queries and keys, and a head_dim of its own
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    return Qwen3ForCausalLM(
+        Qwen3Config(
+            vocab_size=97,
+            hidden_size=32,
+            intermediate_size=48,
+            num_hidden_layers=N_LAYERS,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=16,
+            max_position_embeddings=128,
+        )
+    )
+
+
+@pytest.fixture(scope="module", params=[_gpt2, _llama, _qwen3], ids=["gpt2", "llama_gqa", "qwen3"])
 def model(request):
     torch.manual_seed(0)
     return request.param().eval()
@@ -280,3 +297,17 @@ def test_interleaved_sequences_do_not_interfere(model):
     assert all(torch.equal(r, torch.stack(g)) for r, g in zip(refs, got))
     owned = [p for c in caches for p in c.page_ids]
     assert len(owned) == len(set(owned)) == pool.used_pages()
+
+
+def test_every_model_family_takes_the_fused_scatter(model, monkeypatch):
+    """GPU session 1 found that RoPE models had always fallen back to two launches per layer."""
+    import pageforge.cache as cache_module
+    from pageforge.cache import PagedKVCache
+
+    per_layer = []
+    monkeypatch.setattr(cache_module, "scatter_kv_layer", lambda *a: per_layer.append(a))
+    cache = PagedKVCache(_pool(model))
+    with torch.no_grad():
+        for n_new in (7, 1):  # prefill, then one decode step
+            model(_prompt(6, n_new), past_key_values=cache)
+    assert not per_layer

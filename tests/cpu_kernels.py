@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import torch
 
+from pageforge.kernels.kv_cache import fused_strides
+
 
 def _slots(page_ids, page_size: int, start: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
     logical = torch.arange(start, start + n)
@@ -28,9 +30,9 @@ def scatter_kv_layer(kv: torch.Tensor, page_ids, pool: torch.Tensor, tok_offset:
 
 
 def scatter_kv_layers_fused(keys, values, page_ids, pool_k, pool_v, tok_offset: int) -> bool:
-    n_heads = keys[0].shape[1]
-    if len(keys) * n_heads != pool_k.shape[2]:
+    if fused_strides(keys, values, pool_k) is None:  # the real kernel's own rule, so fallbacks happen here too
         return False
+    n_heads = keys[0].shape[1]
     for layer, (k, v) in enumerate(zip(keys, values)):
         scatter_kv_layer(k[0].transpose(0, 1), page_ids, pool_k, tok_offset, layer * n_heads)
         scatter_kv_layer(v[0].transpose(0, 1), page_ids, pool_v, tok_offset, layer * n_heads)
