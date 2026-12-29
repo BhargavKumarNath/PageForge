@@ -23,7 +23,14 @@ DASHBOARD = Path("dashboard/lib/measured")
 ATTESTATION = RESULTS / "gpu_attestation.json"
 
 # Anything that can change what the GPU runs. uv.lock pins torch, CuPy and NVRTC.
-_GLOBS = ("pageforge/**/*.py", "pageforge-rs/src/**/*.rs", "pageforge-rs/Cargo.*", "uv.lock", "tests/conftest.py")
+_GLOBS = (
+    "pageforge/**/*.py",
+    "pageforge/kernels/*.*",
+    "pageforge-rs/src/**/*.rs",
+    "pageforge-rs/Cargo.*",
+    "uv.lock",
+    "tests/conftest.py",
+)
 _CPU_ONLY = {"pageforge/cli.py"}
 
 

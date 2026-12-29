@@ -32,10 +32,17 @@ cu13 = [
 pageforge = "pageforge.cli:app"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-timeout>=2", "ruff>=0.6"]
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2",
+    "ruff>=0.6",
+    # NVRTC compiles the kernels for the RTX 4070 without a GPU, so a kernel that does not build fails in CI.
+    "nvidia-cuda-nvrtc>=13.0,<13.1",
+]
 
 [tool.setuptools]
 packages = ["pageforge", "pageforge.kernels"]
+package-data = { "pageforge.kernels" = ["*.cu", "*.h", "*.json"] }
 
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "cu13" }]]

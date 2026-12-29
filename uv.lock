@@ -747,6 +747,7 @@ cu13 = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "nvidia-cuda-nvrtc" },
     { name = "pytest" },
     { name = "pytest-timeout" },
     { name = "ruff" },
@@ -768,6 +769,7 @@ provides-extras = ["cpu", "cu13"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "nvidia-cuda-nvrtc", specifier = ">=13.0,<13.1" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-timeout", specifier = ">=2" },
     { name = "ruff", specifier = ">=0.6" },
