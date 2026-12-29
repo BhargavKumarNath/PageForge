@@ -10,6 +10,9 @@ use std::rc::Rc;
 
 use _pageforge::{Fence, PageId, StepId};
 
+/// Block table of one sequence: pages, each with the generation the table was made for.
+pub type Table = Rc<[(PageId, u32)]>;
+
 use crate::rng::Rng;
 
 /// Which write produced the KV of one token. The same for all layers.
@@ -32,7 +35,7 @@ pub struct Tag {
 /// Host memory of one swapped-out sequence, by layer and position.
 pub type HostCopy = Rc<RefCell<Vec<Vec<Option<Tag>>>>>;
 
-/// What a step does to one sequence in one layer. `pages` is its block table.
+/// What a step does to one sequence in one layer.
 #[derive(Debug, Clone)]
 pub enum Op {
     /// Attention over positions `0..expect.len()`.
@@ -52,16 +55,20 @@ pub enum Op {
         len: usize,
         from: HostCopy,
     },
+    /// Copy a whole page, whatever is in it: the first page of the table to the second.
+    CopyPage,
 }
 
 #[derive(Debug, Clone)]
 pub enum Item {
     Run {
         layer: usize,
-        pages: Rc<[PageId]>,
+        table: Table,
         op: Op,
     },
-    /// Hold the stream until another stream has reached this fence.
+    /// These pages have a new generation.
+    Tags(Table),
+    /// Hold the stream until every fence up to this one has passed.
     Wait(Fence),
     Signal(Fence),
 }
@@ -71,6 +78,7 @@ pub struct Device {
     pages: usize,
     /// By layer, then page, then slot.
     memory: Vec<Option<Tag>>,
+    generations: Vec<u32>,
     streams: Vec<VecDeque<Item>>,
     /// Signalled fences above `passed`.
     signalled: BTreeSet<Fence>,
@@ -85,6 +93,7 @@ impl Device {
             page_size,
             pages,
             memory: vec![None; layers * pages * page_size],
+            generations: vec![0; pages],
             streams: vec![VecDeque::new(); streams],
             signalled: BTreeSet::new(),
             passed: 0,
@@ -108,7 +117,7 @@ impl Device {
     pub fn advance(&mut self, rng: &mut Rng) -> Result<bool, String> {
         let ready = |s: &VecDeque<Item>| match s.front() {
             None => false,
-            Some(Item::Wait(f)) => *f <= self.passed || self.signalled.contains(f),
+            Some(Item::Wait(f)) => *f <= self.passed,
             Some(_) => true,
         };
         let n = self.streams.iter().filter(|s| ready(s)).count();
@@ -123,7 +132,12 @@ impl Device {
         let pick = rng.below(n);
         let Some(i) = (0..self.streams.len()).filter(|&i| ready(&self.streams[i])).nth(pick) else { return Ok(false) };
         match self.streams[i].pop_front() {
-            Some(Item::Run { layer, pages, op }) => self.run(layer, &pages, &op)?,
+            Some(Item::Run { layer, table, op }) => self.run(layer, &table, &op)?,
+            Some(Item::Tags(pages)) => {
+                for &(page, generation) in pages.iter() {
+                    self.generations[page as usize] = generation;
+                }
+            }
             Some(Item::Signal(f)) => {
                 self.signalled.insert(f);
                 while self.signalled.remove(&(self.passed + 1)) {
@@ -135,19 +149,23 @@ impl Device {
         Ok(true)
     }
 
-    fn slot(&self, layer: usize, table: &[PageId], position: usize) -> Result<usize, String> {
-        let page = *table.get(position / self.page_size).ok_or_else(|| format!("position {position} has no page"))?;
+    fn slot(&self, layer: usize, table: &[(PageId, u32)], position: usize) -> Result<usize, String> {
+        let entry = table.get(position / self.page_size);
+        let &(page, generation) = entry.ok_or_else(|| format!("stale table: position {position} has no page"))?;
+        if self.generations[page as usize] != generation {
+            return Err(format!("stale table: page {page} no longer has generation {generation}"));
+        }
         Ok((layer * self.pages + page as usize) * self.page_size + position % self.page_size)
     }
 
-    fn run(&mut self, layer: usize, table: &[PageId], op: &Op) -> Result<(), String> {
+    fn run(&mut self, layer: usize, table: &[(PageId, u32)], op: &Op) -> Result<(), String> {
         match op {
             Op::Read { expect } => {
                 for (position, &origin) in expect.iter().enumerate() {
                     let found = self.memory[self.slot(layer, table, position)?];
                     let want = Tag { origin, position, layer };
                     if found != Some(want) {
-                        let page = table[position / self.page_size];
+                        let page = table[position / self.page_size].0;
                         return Err(format!("wrong read on page {page}: expected {want:?}, found {found:?}"));
                     }
                 }
@@ -168,6 +186,13 @@ impl Device {
                 for p in 0..*len {
                     let slot = self.slot(layer, table, p)?;
                     self.memory[slot] = from.borrow()[layer].get(p).copied().flatten();
+                }
+            }
+            Op::CopyPage => {
+                for offset in 0..self.page_size {
+                    let (from, to) =
+                        (self.slot(layer, table, offset)?, self.slot(layer, table, self.page_size + offset)?);
+                    self.memory[to] = self.memory[from];
                 }
             }
         }

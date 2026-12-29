@@ -1,6 +1,6 @@
 //! Deterministic simulator for the PageForge core.
 //!
-//! It drives the real core against a device that records provenance ([`device`]), under random timing and injected
+//! It drives the real scheduler, prefix index and core against a device that records provenance ([`device`]), under random timing and injected
 //! faults ([`episode`]). One episode is one 64-bit seed: same seed, same events, same result.
 
 pub mod device;
@@ -27,8 +27,10 @@ pub enum Sabotage {
     TrustPrefixHash,
     /// Commit a forward pass that died part-way.
     CommitFailedStep,
-    /// Give the device the block table of an earlier step.
+    /// Now and then, lose the changes to the block tables on their way to the device.
     StaleTable,
+    /// Write a shared page without copying it first.
+    SkipPageCopy,
     /// Treat a swap copy that failed as good.
     IgnoreFailedCopy,
     /// Let steps of one sequence overtake each other on different streams.
@@ -36,11 +38,12 @@ pub enum Sabotage {
 }
 
 impl Sabotage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::RetireAtSubmit,
         Self::TrustPrefixHash,
         Self::CommitFailedStep,
         Self::StaleTable,
+        Self::SkipPageCopy,
         Self::IgnoreFailedCopy,
         Self::UnorderedSteps,
     ];
@@ -54,13 +57,18 @@ pub struct Stats {
     pub committed: u64,
     /// Forward passes that failed, by the number of layers already queued.
     pub aborted_after_layer: [u64; 5],
-    pub out_of_pages: u64,
+    /// Times the scheduler had to wait for a fence or an open step.
+    pub waits: u64,
     pub cancelled_idle: u64,
     pub cancelled_mid_step: u64,
     pub swapped_out: u64,
     pub swapped_in: u64,
     pub failed_swaps: u64,
-    pub prefix_hits: u64,
+    /// Preempted requests that started again from their tokens.
+    pub recomputed: u64,
+    pub evicted_pages: u64,
+    pub shared_tokens: u64,
+    pub copied_pages: u64,
     pub hash_collisions: u64,
     pub completed: u64,
     /// Most fences the host was ever behind the last one issued.
@@ -69,7 +77,7 @@ pub struct Stats {
 }
 
 impl Stats {
-    fn rows(&self) -> [(&'static str, u64); 18] {
+    fn rows(&self) -> [(&'static str, u64); 21] {
         let a = self.aborted_after_layer;
         [
             ("steps", self.steps),
@@ -79,13 +87,16 @@ impl Stats {
             ("aborted after 2 layers", a[2]),
             ("aborted after 3 layers", a[3]),
             ("aborted after 4 layers", a[4]),
-            ("out of pages", self.out_of_pages),
+            ("waits", self.waits),
             ("cancelled between steps", self.cancelled_idle),
             ("cancelled during a step", self.cancelled_mid_step),
             ("swapped out", self.swapped_out),
             ("swapped in", self.swapped_in),
             ("failed swaps", self.failed_swaps),
-            ("prefix hits", self.prefix_hits),
+            ("recomputed", self.recomputed),
+            ("evicted pages", self.evicted_pages),
+            ("shared tokens", self.shared_tokens),
+            ("pages copied on write", self.copied_pages),
             ("hash collisions", self.hash_collisions),
             ("requests completed", self.completed),
             ("longest fence delay", self.longest_fence_delay),
@@ -104,13 +115,16 @@ impl Stats {
         for (a, b) in self.aborted_after_layer.iter_mut().zip(other.aborted_after_layer) {
             *a += b;
         }
-        self.out_of_pages += other.out_of_pages;
+        self.waits += other.waits;
         self.cancelled_idle += other.cancelled_idle;
         self.cancelled_mid_step += other.cancelled_mid_step;
         self.swapped_out += other.swapped_out;
         self.swapped_in += other.swapped_in;
         self.failed_swaps += other.failed_swaps;
-        self.prefix_hits += other.prefix_hits;
+        self.recomputed += other.recomputed;
+        self.evicted_pages += other.evicted_pages;
+        self.shared_tokens += other.shared_tokens;
+        self.copied_pages += other.copied_pages;
         self.hash_collisions += other.hash_collisions;
         self.completed += other.completed;
         self.longest_fence_delay = self.longest_fence_delay.max(other.longest_fence_delay);

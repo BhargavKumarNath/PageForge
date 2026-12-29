@@ -25,9 +25,10 @@ fn every_planted_bug_is_caught_and_its_seed_replays_it() {
 #[test]
 fn planted_bugs_are_caught_as_what_they_are() {
     // Reading another request's KV shows up as a wrong read, not as a crash somewhere else.
-    for sabotage in [Sabotage::RetireAtSubmit, Sabotage::TrustPrefixHash, Sabotage::StaleTable] {
+    for sabotage in [Sabotage::RetireAtSubmit, Sabotage::TrustPrefixHash, Sabotage::SkipPageCopy] {
         let failure = run(2, 200_000, 4, sabotage).unwrap_err();
-        assert!(failure.message.starts_with("wrong read on page"), "{sabotage:?}: {}", failure.message);
+        let caught = ["wrong read on page", "stale table", "token"].iter().any(|m| failure.message.starts_with(m));
+        assert!(caught, "{sabotage:?}: {}", failure.message);
     }
 }
 

@@ -94,7 +94,7 @@ pub struct PlannedSeq {
     pub n_new: usize,
     /// Block table for the step: page `i` holds tokens `i * page_size..(i + 1) * page_size`.
     pub pages: Vec<PageId>,
-    /// The step must not touch this sequence's pages before this fence.
+    /// The step must not touch this sequence's pages before *every* fence up to this one has passed.
     pub after: Fence,
 }
 
@@ -395,6 +395,10 @@ impl Core {
     /// Sequences, open steps and pins that hold a page.
     pub fn holders(&self, page: PageId) -> usize {
         self.pool.refs(page) as usize
+    }
+
+    pub fn is_pinned(&self, page: PageId) -> bool {
+        self.pins.contains(&page)
     }
 
     /// How often a page has been handed out. Send it to the device with every block table entry: an entry with an older
