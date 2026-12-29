@@ -98,7 +98,7 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 - **Design:** kernel bodies compile under both NVRTC and a host C++ compiler. Fp32 accumulation, explicit FMA, a shared polynomial `exp`, reduction in logical token order.
 - **Success:** identical output hashes on CPU and 4070, and across page placement, batch mix, sharing and swap.
 - **Cost:** medium. **Risk:** the fixed order may cost speed. Accept up to 5%, otherwise make it a verification mode.
-- **Status (Phase 2):** 32 golden hashes (4 model shapes, 4 kinds of input, fp32 and 16-bit output) are in `kernels/golden.json`. g++ and clang++ agree on all of them. They hold across page placement, page size, batch mix, sharing and swap. NVRTC's PTX for sm_89 uses only correctly rounded operations with explicit rounding, which a test checks. **Unconfirmed on the GPU:** that the 4070 gives the same hashes, and what the contract costs.
+- **Status (Phase 2):** 32 golden hashes (4 model shapes, 4 kinds of input, fp32 and 16-bit output) are in `kernels/golden.json`. g++ and clang++ agree on all of them. They hold across page placement, page size, batch mix, sharing and swap. NVRTC's PTX for sm_89 uses only correctly rounded operations with explicit rounding, which a test checks. **Confirmed on the RTX 4070 (session 2, run 1):** all 32 hashes are equal [measured]. **Unconfirmed on the GPU:** what the contract costs.
 
 ### D. Continuous batching with CUDA graphs (established)
 - **Problem:** weakness 1, plus host launch cost.
@@ -110,7 +110,8 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
   - **One decode step alternates with at most one prompt chunk** (512 tokens). A prompt starts only when all its pages and a reserve for the running requests are free.
   - **Graphs read everything from one buffer at fixed addresses** (lengths, tables, tokens, sampling). The tests capture and replay them on the CPU through a stand-in for `torch.cuda.graph`: whatever a graph would freeze, they catch.
   - **Steps are not queued ahead yet.** The engine reads each token back before the next step. If gate D fails by about the length of that round trip, queueing ahead is the first remedy; the core and the simulator already support it.
-  - **Unconfirmed on the GPU:** the efficiency, and that replayed graphs give the bits of eager execution there.
+  - **Tensors reach the kernels as plain addresses, not through DLPack.** DLPack synchronises streams, which CUDA forbids during a graph capture. That stopped the engine at its first graph in session 2, run 1. Fixed, and now covered on the CPU.
+  - **Unconfirmed on the GPU:** that the engine works there at all, the efficiency, and that replayed graphs give the bits of eager execution.
 
 ### E. Refcounted sharing, copy-on-write, prefix-packed decode (established)
 - **Problem:** duplicated prompt memory and repeated reads of the same bytes.
@@ -124,7 +125,7 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 - **Design:** table entries carry a 32-bit generation. The kernel compares it with the page's current one. A mismatch returns NaN and sets a fault word that is read back with the sampled token, so the request fails instead of answering wrongly.
 - **Limits:** it does not catch wrong prefix matches (E's token check does) or corrupted KV values.
 - **Success:** 100% of injected stale-mapping faults caught, at most 1% step-time cost. **Cost:** low once B exists.
-- **Status (Phase 2):** 275 of 275 injected faults caught on the CPU (5 kinds, every table entry of three sequences), and other rows keep their bits. A stale tail entry is also never *written* through, which the design had not mentioned: without that check, the step that detects the fault would already have corrupted the page's new owner. Modelled extra reads: 12 bytes per 8 KB page and KV head, 0.15%. **Unconfirmed on the GPU:** the step-time cost.
+- **Status (Phase 2):** 275 of 275 injected faults caught on the CPU (5 kinds, every table entry of three sequences), and other rows keep their bits. A stale tail entry is also never *written* through, which the design had not mentioned: without that check, the step that detects the fault would already have corrupted the page's new owner. Modelled extra reads: 12 bytes per 8 KB page and KV head, 0.15%. **Confirmed on the RTX 4070 (session 2, run 1):** 165 of 165 injected faults caught [measured]. **Unconfirmed on the GPU:** the step-time cost.
 - **A limit found in Phase 3:** a tag proves that the page has not been handed out again since the entry was written. It does not prove that the entry is the right one. If the upload of a table change is lost, the old entry may name a page that is still live, with a matching tag. In 600 simulated runs with 10% of the uploads lost, 21 such errors went unnoticed [measured, CPU]. Tags that name the prefix and position, as in [14], would catch them, at the price of storing a tag per block. Not built: our uploads are ordered with the kernels on one stream, and an upload that raises aborts the step.
 
 ### G. Swap or recompute by measured cost (established)
@@ -152,7 +153,7 @@ Work does not stop at a GPU session unless the next step depends on its result. 
   - **Done.** 10 million simulated steps with the real scheduler and prefix index, every fault kind and no violation: 2.4 million requests, 2.5 million hash collisions, 207 million KV slots checked, in 50 s.
 - **Phase 4. Pressure (30-45 min; needs 3).** G. *Accept:* the oversubscription criterion.
   - **Done on the CPU.**
-  - **GPU session 2 (prepared, not run):** [protocol](../benchmarks/GPU_SESSION_2_PROTOCOL.md). It combines what this plan first called sessions 2 and 3: golden hashes, gates B, C, D, F and G, the packing gate E, the open TinyLlama gap, and transformers as a baseline. About 23 minutes [model].
+  - **GPU session 2 (run 1 stopped by a bug, to be run again):** [protocol and results](../benchmarks/GPU_SESSION_2_PROTOCOL.md). Run 1 confirmed the golden hashes and the stale-entry check, and measured no gate. It combines what this plan first called sessions 2 and 3: golden hashes, gates B, C, D, F and G, the packing gate E, the open TinyLlama gap, and transformers as a baseline. About 23 minutes [model].
 - **Phase 5. Prefix packing (45-60 min; needs 3).** Second half of E, only if gate E in session 2 is met: an upper bound of at least 1.5x (see E).
 - **Phase 6. Write-up (20-30 min).** README, results, negative results, prior-art comparison. The comparison is done (section 2). The rest needs session 2.
 

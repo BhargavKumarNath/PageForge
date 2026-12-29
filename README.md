@@ -8,7 +8,7 @@ A from-scratch implementation of the core idea behind [vLLM's PagedAttention](ht
 
 There are two ways in:
 
-- **`Engine`** (new in 0.3): many requests at once, with prefix sharing, and swap or recompute when memory runs out. **It has not run on a GPU yet.** Its tests run on the CPU, with the same kernel source.
+- **`Engine`** (new in 0.3): many requests at once, with prefix sharing, and swap or recompute when memory runs out. **It does not have a successful GPU run yet:** the first attempt hit a bug, now fixed. Its tests run on the CPU, with the same kernel source.
 - **`PagedKVCache`**: a drop-in `transformers` cache for one sequence. Everything measured below is this one.
 
 Measured on an RTX 4070 Laptop GPU with GPT-2 small (fp16), on 2026-11-10:
@@ -20,7 +20,7 @@ Measured on an RTX 4070 Laptop GPU with GPT-2 small (fp16), on 2026-11-10:
 | Cost | Decode step P50 **+21%** over `DynamicCache` on GPT-2 (3.41 to 4.11 ms) with fused scatter (the default). TinyLlama 1.1B: +28%, but without fused scatter, see [below](#gpu-session-1) |
 | Memory | 32 sequences at decode step 50 hold **75.5 MB** of pages, against 604.2 MB pre-allocated and 69.6 MB in `DynamicCache` |
 
-**GPU status: unverified.** These numbers predate the 2.0 work. All 67 GPU tests passed on 2026-12-29 (commit `fa8a12c`), but the code has changed since. `python benchmarks/gpu_record.py` reports whether the last GPU test run still matches the code.
+**GPU status: unverified.** These numbers predate the 2.0 work. The last GPU run (2026-12-29, commit `3aa27ef`) passed 104 GPU tests and failed 20, all because of [one bug](benchmarks/GPU_SESSION_2_PROTOCOL.md#deviations) that is fixed since. `python benchmarks/gpu_record.py` reports whether the last GPU test run still matches the code.
 
 What comes next, and why: [`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md). What changed: [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -36,7 +36,7 @@ requests -> Scheduler (Rust) -> one step of work -> Backend -> commit, or abort 
 ```
 
 - **Attention reads pages in place.** One launch per layer stores the new token and attends over all of a sequence's pages. No gather, no concatenation. A decode step makes one upload, and tests count both exactly.
-- **CPU and GPU should give the same bits.** `paged.cu` compiles with NVRTC and with a C++ compiler, uses only correctly rounded operations, and adds in a fixed order. 32 golden hashes are in the repository. That the 4070 gives them too is **not confirmed yet**.
+- **CPU and GPU give the same bits.** `paged.cu` compiles with NVRTC and with a C++ compiler, uses only correctly rounded operations, and adds in a fixed order. The RTX 4070 gives all 32 golden hashes of the CPU build (measured).
 - **A stale block table entry cannot leak another request's memory.** Each entry carries its page's generation, and the kernel checks it. On a mismatch the request fails. All 275 injected faults were caught (measured, CPU). It does not catch a stale entry to a page that is still in use, see [the plan](docs/PAGEFORGE_2_PLAN.md#f-generation-tagged-pages-n1).
 - **Twice more KV than fits is fine.** Every request completes. With `exact=True` every logit has the same bits as in an uncontended run (measured on the CPU with tiny models).
 
@@ -191,6 +191,7 @@ uv run python benchmarks/gpu_record.py     # does the recorded GPU run match thi
 | `tests/test_cli.py`, `tests/test_gpu_record.py` | CLI output is computed, CPU runs cannot overwrite GPU results | no |
 | `tests/test_kernels.py`, `tests/test_fused_scatter.py` | The real CUDA kernels, bit for bit | yes |
 | `tests/test_cache.py` | GPT-2 logits identical to `DynamicCache` over 50 steps, `model.generate()` parity, interleaving, reuse | yes |
+| `tests/test_cuda_trace.py` | A decode step does nothing that a CUDA graph cannot hold. Needs the CUDA build of torch | no |
 | `tests/test_paged_gpu.py`, `tests/test_engine_gpu.py` | Golden hashes, stale entries, graphs against eager execution, and the engine under pressure and out of memory, on the GPU | yes |
 
 **Simulator.** The device has several streams, and its memory records which request, step, position and layer wrote each slot, so any wrong read is caught when it happens. Faults: a pass that dies after any layer, a full pool, cancellation at any moment, late fences, failed swaps, and prefix hashes cut to 4 bits so that they collide. A violation prints the command that replays it from its seed. Planted bugs check that the simulator notices.

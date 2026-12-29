@@ -27,6 +27,8 @@ The spec is [PAGEFORGE_2_PLAN.md](PAGEFORGE_2_PLAN.md). Read it before changing 
 - Before pushing: `uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest`, and in `pageforge-rs/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --features python -- -D warnings`, `cargo test`.
 - After changing the allocator, also: `cargo run --release -p pageforge-sim -- --steps 10000000` (half a minute), `cargo mutants -j 3` (6 minutes; a mutant that is "missed" is a failure, one that times out was noticed) and `cargo kani -p pageforge-rs -j 4 --output-format terse` (about 10 minutes). CI runs all three.
 - `uv sync --extra cpu` (no GPU) or `uv sync --extra cu13` (RTX 4070) first; the two extras cannot be combined.
+- Before handing over a GPU session, also run the whole suite with the CUDA build of torch, which works without a GPU: `UV_PROJECT_ENVIRONMENT=<another folder> uv run --extra cu13 pytest`. That adds `tests/test_cuda_trace.py`.
+- A test double replaces the library or the driver, never our own code. Session 2 lost a run to a bug in a method that the rehearsal had replaced.
 
 ## Style
 - Direct, technically dense prose. No em dashes in code comments, docs or commit messages.

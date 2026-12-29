@@ -82,4 +82,18 @@ Session 1's rules were ambiguous in two places. This is the rule for every gate 
 
 ## Deviations
 
-None yet: the session has not been run.
+Run 1 on 2026-12-29, commit `3aa27ef`: `20261229T210304Z-3aa27ef48.json`, and `20261229T210434Z-3aa27ef48.json` for the repeat of the failed sections.
+
+- **Six of seven sections crashed, in both files, before any timing.** No gate has a result. The cause was a bug of ours: `CudaBackend` handed tensors to CuPy through DLPack, which makes CuPy's own stream wait for torch's. CUDA forbids that while torch's stream is being captured into a graph (error 906). Torch then stayed on the broken capture stream, so the next section failed too, whatever it did: that is why `gap` failed.
+- **Why the rehearsal missed it:** it replaced the method that had the bug.
+- **Fixed after run 1:** the backend passes plain addresses. A failed capture restores the stream and leaves no graph behind. The rehearsal now runs the real `CudaBackend` on a stand-in for CuPy, which gives the same error in the same sections with the old code.
+- **The whole session is run again on the fixed code.** No question, method, count or threshold has changed. The rule that the first complete run counts applies to that run.
+
+## Results of run 1
+
+Only `tests` finished. All numbers are measured on the RTX 4070 Laptop, driver 621.24.
+
+- **The 4070 gives the same bits as the CPU:** all 32 golden hashes are equal, also with other page placements and page sizes. By the decision rule for C, the CPU's checks vouch for the GPU. The speed part of gate C is open.
+- **Stale entries are caught on the GPU:** 165 of 165 injected faults, and the other requests keep their bits.
+- **GPU tests:** 104 passed, 20 failed. 19 tests capture a graph or use the engine, which does. The last one, `test_copy_round_trip`, ran right after a failed capture and died on its first allocation. So the engine has not completed a request on a GPU yet.
+- **Tests without a GPU:** 82 Rust and 167 Python tests passed, 0 failed, 130 not run (no C++ compiler on that laptop).

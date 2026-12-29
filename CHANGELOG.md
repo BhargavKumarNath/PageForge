@@ -26,7 +26,7 @@ PageForge 2.0, Phases 0 to 4 of [the plan](docs/PAGEFORGE_2_PLAN.md).
 - [GPU session 1](benchmarks/GPU_SESSION_1_PROTOCOL.md#results) on the RTX 4070: 67 of 67 GPU tests passed. Per-layer slabs read KV in 0.56x to 0.63x the time of the current layout for batches of 8 and 32. CuPy kernels replay inside `torch.cuda.graph`.
 
 ### Added
-Built and tested on the CPU. **None of it has run on a GPU yet**; [GPU session 2](benchmarks/GPU_SESSION_2_PROTOCOL.md) is prepared.
+Built and tested on the CPU. The decode kernel gives the same bits on an RTX 4070. **The engine has no successful GPU run yet**; [GPU session 2](benchmarks/GPU_SESSION_2_PROTOCOL.md) has to be run again after a fix.
 - `pageforge.engine.Engine`: continuous batching for unmodified transformers models. Chunked prefill, prefix sharing with copy-on-write, greedy and top-k sampling, CUDA graphs. A step that raises changes nothing.
 - When pages run out, the engine evicts cached prefixes, then swaps the newest request to host memory or computes it again, whichever is measured to be cheaper. With `exact=True` every request gets the same bits as without load.
 - A decode kernel that reads pages in place (`pageforge/kernels/paged.cu`). The same source compiles for the CPU and gives the same bits; golden hashes are in the repository (`python -m pageforge.verify`).
