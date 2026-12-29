@@ -132,11 +132,14 @@ class FlashDecode:
     def _launch(self, name: str, grid: tuple[int, int, int], params: np.ndarray, shared: int) -> None:
         """``grid`` counts thread blocks, as CuPy wants it."""
         import cupy as cp
+        from cupy_backends.cuda.api import driver
 
         if self._module is None:
             self._module = cp.cuda.Module()
             self._module.load(gzip.decompress((HERE / "flash.cubin.gz").read_bytes()))
         if name not in self._kernels:
-            self._kernels[name] = self._module.get_function(name)
+            kernel = self._kernels[name] = self._module.get_function(name)
+            if shared:  # CUDA refuses more than 48 KB unless told; FlashAttention raises the limit the same way
+                driver.funcSetAttribute(kernel.ptr, driver.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shared)
         with cp.cuda.Stream.from_external(torch.cuda.current_stream()):
             self._kernels[name](grid, (BUILD["threads"][str(self.dim)],), (params,), shared)
