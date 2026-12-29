@@ -1,4 +1,4 @@
-//! Python bindings. The GIL serialises calls, so Python code uses the core directly rather than through `owner`.
+//! Python bindings. The GIL serialises calls, so any thread may use these classes.
 
 use pyo3::exceptions::{PyKeyError, PyMemoryError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;

@@ -4,7 +4,6 @@
 //! the crate is plain Rust with no dependencies, and knows nothing about Python or CUDA.
 
 pub mod core;
-pub mod owner;
 mod pool;
 mod prefix;
 #[cfg(feature = "python")]
