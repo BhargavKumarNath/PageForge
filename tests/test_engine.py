@@ -15,7 +15,8 @@ import torch
 pytest.importorskip("_pageforge")
 
 from pageforge.backend import HostBackend  # noqa: E402
-from pageforge.engine import MAX_TOP_K, Engine, Sampling  # noqa: E402
+from pageforge.engine import GREEDY, MAX_TOP_K, Engine, Sampling  # noqa: E402
+from tests import fake_graph  # noqa: E402
 from tests.test_cache_cpu import MODELS, N_LAYERS  # noqa: E402
 
 VOCAB = 97
@@ -91,6 +92,31 @@ def test_logits_match_a_full_precision_run(name):
             assert torch.allclose(got, want[position - 1], atol=0.03 * want.std().item() * 5, rtol=0), position
             assert completion.tokens[position - len(prompt)] == got.argmax()
     _drain(engine)
+
+
+class CapturedBackend(HostBackend):
+    def _launch(self, *args):
+        fake_graph.launch(lambda: super(CapturedBackend, self)._launch(*args))
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_a_captured_decode_step_replays_for_other_requests(monkeypatch, name):
+    """Lengths, tables, tokens and sampling all change between replays. Whatever was not read from a buffer is stale."""
+    fake_graph.install(monkeypatch)
+    prompts = _prompts(1, 5, 16, 17, 40, 33, 50, 8)
+    hot = Sampling(temperature=3.0, seed=1)
+    outputs = []
+    for graphs in (False, True):
+        engine = _engine(name, 60, backend=CapturedBackend, graphs=graphs)
+        ids = [engine.add(p, 12 + i, sampling=hot if i % 3 == 0 else GREEDY) for i, p in enumerate(prompts)]
+        done = {}
+        while len(done) < len(ids):
+            done |= {c.request: c for c in engine.step()}
+        outputs.append([done[i].tokens for i in ids])
+        assert not any(c.failed for c in done.values())
+        _drain(engine)
+    assert outputs[0] == outputs[1]
+    assert engine.backend.work["replays"] > 20 and 2 <= len(engine._graphs) <= 6
 
 
 def test_a_decode_step_reads_pages_in_place():

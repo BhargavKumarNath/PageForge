@@ -15,11 +15,10 @@ from pathlib import Path
 
 import pytest
 import torch
-from torch.utils._python_dispatch import TorchDispatchMode
 
 pytest.importorskip("_pageforge")
 
-from tests import cpu_kernels, host_kernels  # noqa: E402
+from tests import cpu_kernels, fake_graph, host_kernels  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
 
@@ -151,50 +150,12 @@ def test_append_kernel_writes_the_last_token_only(slab):
     assert torch.equal(bench.pool, before)
 
 
-# -- a fake torch.cuda.graph: records torch ops and kernel launches, and replays them into the same tensors ----------
-
-
-class _Recorder(TorchDispatchMode):
-    def __init__(self, tape):
-        super().__init__()
-        self.tape = tape
-
-    def __torch_dispatch__(self, func, types_, args=(), kwargs=None):
-        kwargs = kwargs or {}
-        out = func(*args, **kwargs)
-        in_place = func._schema.name.endswith("_") or func.is_view
-
-        def again():
-            fresh = func(*args, **kwargs)
-            if not in_place and isinstance(out, torch.Tensor):
-                out.copy_(fresh)
-
-        self.tape.append(again)
-        return out
+# -- CuPy inside torch.cuda.graph -------------------------------------------------------------------------------------
 
 
 def _fake_cuda(monkeypatch, *, broken: bool = False):
-    recording: list = []
-
-    class Graph:
-        def __init__(self):
-            self.tape = []
-
-        def replay(self):
-            for op in self.tape:
-                op()
-
-    @contextlib.contextmanager
-    def graph(g):
-        recording.append(g.tape)
-        try:
-            with _Recorder(g.tape):
-                yield
-        finally:
-            recording.pop()
-
     def add_at(_grid, _block, args):
-        if broken and recording:
+        if broken and fake_graph.recording:
             raise RuntimeError("operation not permitted when stream is capturing")
         src, dst, offset, by_value, n = args
 
@@ -202,10 +163,7 @@ def _fake_cuda(monkeypatch, *, broken: bool = False):
             at = by_value if by_value >= 0 else int(offset[0])
             dst[at : at + n] = src + 1
 
-        with torch.utils._python_dispatch._disable_current_modes():
-            run()
-        if recording:
-            recording[-1].append(run)
+        fake_graph.launch(run)
 
     stream = types.SimpleNamespace(from_external=lambda _: contextlib.nullcontext())
     cupy = types.ModuleType("cupy")
@@ -214,13 +172,7 @@ def _fake_cuda(monkeypatch, *, broken: bool = False):
     cupy.int32 = int
     cupy.cuda = types.SimpleNamespace(Stream=stream)
     monkeypatch.setitem(sys.modules, "cupy", cupy)
-    for name, value in {
-        "CUDAGraph": Graph,
-        "graph": graph,
-        "current_stream": lambda: None,
-        "set_stream": lambda _: None,
-    }.items():
-        monkeypatch.setattr(torch.cuda, name, value)
+    fake_graph.install(monkeypatch)
 
 
 def test_graph_section(monkeypatch):
