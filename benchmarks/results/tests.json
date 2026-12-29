@@ -1,30 +1,36 @@
 {
-  "measured_at": "2026-12-29T16:36:57+00:00",
+  "measured_at": "2026-12-29T21:04:05+00:00",
   "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
   "rust": {
-    "passed": 33,
+    "passed": 82,
     "failed": 0,
     "not_run": 0,
     "exit_code": 0
   },
   "python": {
-    "collected": 190,
-    "passed": 186,
-    "failed": 0,
-    "not_run": 4,
+    "collected": 421,
+    "passed": 271,
+    "failed": 20,
+    "not_run": 130,
     "by_file": {
       "test_allocator": 17,
       "test_cache": 15,
-      "test_cache_cpu": 62,
+      "test_cache_cpu": 96,
       "test_cli": 9,
-      "test_fused_scatter": 37,
+      "test_engine": 37,
+      "test_engine_gpu": 18,
+      "test_flash": 8,
+      "test_fused_scatter": 53,
       "test_gpu_record": 15,
       "test_gpu_session_1": 14,
+      "test_gpu_session_2": 12,
       "test_kernels": 15,
+      "test_paged": 83,
+      "test_paged_gpu": 23,
       "test_pool": 6
     },
-    "exit_code": 0
+    "exit_code": 1
   },
-  "total_passed": 219,
-  "total": 223
+  "total_passed": 353,
+  "total": 503
 }

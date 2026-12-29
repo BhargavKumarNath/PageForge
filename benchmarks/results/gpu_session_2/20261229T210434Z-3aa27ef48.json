@@ -1,0 +1,590 @@
+{
+  "protocol": "GPU_SESSION_2_PROTOCOL.md",
+  "env": {
+    "recorded_at": "2026-12-29T21:04:34+00:00",
+    "commit": "3aa27ef48020d61ea244225d0a28d534720067a6",
+    "dirty_files": [
+      "M benchmarks/results/gpu_attestation.json",
+      " M benchmarks/results/tests.json",
+      " M dashboard/lib/measured/tests.json",
+      "?? benchmarks/results/gpu_session_2/"
+    ],
+    "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "vram_bytes": 8585216000,
+    "sm": "sm_89",
+    "driver": "621.24",
+    "torch": "2.14.1+cu130",
+    "torch_cuda": "13.0",
+    "cupy": "14.2.0",
+    "transformers": "5.17.0",
+    "python": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "at_start": {
+      "clocks.max.sm": "3105",
+      "clocks.max.mem": "8001",
+      "power.limit": "unavailable",
+      "vbios_version": "95.06.32.00.49",
+      "temperature.gpu": "58.22",
+      "clocks.sm": "1605"
+    }
+  },
+  "sections": {
+    "attention": {
+      "attempts": [
+        {
+          "status": "failed",
+          "error": "Traceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 153, in capture\n    kept = work()\n           ^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 119, in steps\n    outputs = self.step(variant)\n              ^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 115, in step\n    return [self.ours[variant].decode(n, self.q, self.k, self.v, self.scale) for n in range(self.layers)]\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 146, in decode\n    self._launch(\"paged_decode\", batch * g.heads, [*args, self.max_pages, float(scale)])\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 224, in _launch\n    raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]\n           ^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\kernels\\kv_cache.py\", line 81, in _as_cupy\n    return cp.from_dlpack(x)\n           ^^^^^^^^^^^^^^^^^\n  File \"cupy/_core/dlpack.pyx\", line 566, in cupy._core.dlpack.from_dlpack\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\_tensor.py\", line 1661, in __dlpack__\n    stream.wait_event(event)\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\streams.py\", line 63, in wait_event\n    event.wait(self)\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\streams.py\", line 223, in wait\n    super().wait(stream)\ntorch.AcceleratorError: CUDA error: operation would make the legacy stream depend on a capturing blocking stream\nSearch for `cudaErrorStreamCaptureImplicit' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nThe CUDA driver logged these messages, which may provide useful details:\nReturning 906 (CUDA_ERROR_STREAM_CAPTURE_IMPLICIT) from cuStreamWaitEvent\n\n\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 697, in run_section\n    record = {\"status\": \"completed\", \"result\": fn()}\n                                               ^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 165, in section_attention\n    graphs = {name: capture(functools.partial(bench.steps, name, passes)) for name in names}\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 152, in capture\n    with torch.cuda.graph(graph):\n         ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 1210, in __exit__\n    self.cuda_graph.capture_end()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 649, in capture_end\n    self.capture_end_pre()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 630, in capture_end_pre\n    super().capture_end_pre()\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n",
+          "seconds": 0.23499999999967258,
+          "throttled_share": 0.0,
+          "telemetry": [
+            {
+              "t": 0.11,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.22",
+              "power.draw": "14.82",
+              "utilization.gpu": "0",
+              "memory.used": "0",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            }
+          ]
+        }
+      ]
+    },
+    "gap": {
+      "attempts": [
+        {
+          "status": "failed",
+          "error": "Traceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 697, in run_section\n    record = {\"status\": \"completed\", \"result\": fn()}\n                                               ^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 217, in section_gap\n    raw[variant].append(s1.decode_times(model, prompt, cache, warmup, steps))\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\utils\\_contextlib.py\", line 124, in decorate_context\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 139, in decode_times\n    x = forward(model, prompt, cache).argmax(-1, keepdim=True)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 133, in forward\n    return model(x, past_key_values=cache, use_cache=True, logits_to_keep=1).logits[:, -1]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\generic.py\", line 939, in wrapper\n    output = func(self, *args, **kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\gpt2\\modeling_gpt2.py\", line 682, in forward\n    transformer_outputs: BaseModelOutputWithPastAndCrossAttentions = self.transformer(\n                                                                     ^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\generic.py\", line 1068, in wrapper\n    output = func(self, *args, **kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\output_capturing.py\", line 286, in wrapper\n    outputs = func(self, *args, **kwargs)\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\gpt2\\modeling_gpt2.py\", line 569, in forward\n    inputs_embeds = self.wte(input_ids)\n                    ^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\sparse.py\", line 189, in forward\n    return F.embedding(\n           ^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\functional.py\", line 2621, in embedding\n    return torch.embedding(weight, input, padding_idx, scale_grad_by_freq, sparse)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n",
+          "seconds": 1.25,
+          "throttled_share": 0.0,
+          "telemetry": [
+            {
+              "t": 0.33,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.22",
+              "power.draw": "14.82",
+              "utilization.gpu": "0",
+              "memory.used": "661",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 0.48,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.68",
+              "power.draw": "16.27",
+              "utilization.gpu": "47",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 0.69,
+              "clocks.sm": "1605",
+              "clocks.mem": "7001",
+              "temperature.gpu": "58.28",
+              "power.draw": "15.65",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P3",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 0.91,
+              "clocks.sm": "1605",
+              "clocks.mem": "7001",
+              "temperature.gpu": "58.22",
+              "power.draw": "15.07",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P3",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 1.11,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.25",
+              "power.draw": "14.91",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 1.31,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.34",
+              "power.draw": "14.44",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            }
+          ]
+        }
+      ]
+    },
+    "engine": {
+      "attempts": [
+        {
+          "status": "failed",
+          "error": "Traceback (most recent call last):\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 290, in _run_decode\n    self._decode_body(size, sampled)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 297, in _decode_body\n    self._forward(view[\"tokens\"][:size, None], position[:, None], sampled)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 312, in _forward\n    out = self.model(input_ids=tokens, position_ids=positions, use_cache=False, logits_to_keep=1)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\generic.py\", line 939, in wrapper\n    output = func(self, *args, **kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 482, in forward\n    outputs: BaseModelOutputWithPast = self.model(\n                                       ^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\generic.py\", line 1068, in wrapper\n    output = func(self, *args, **kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\output_capturing.py\", line 286, in wrapper\n    outputs = func(self, *args, **kwargs)\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 413, in forward\n    hidden_states = decoder_layer(\n                    ^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\modeling_layers.py\", line 109, in __call__\n    return super().__call__(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 307, in forward\n    hidden_states, _ = self.self_attn(\n                       ^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 266, in forward\n    attn_output, attn_weights = attention_interface(\n                                ^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 72, in _attention\n    return _engine._attend(module.layer_idx, query, key, value, scaling or query.shape[-1] ** -0.5), None\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 334, in _attend\n    return self.backend.decode(layer, q, k, v, scale)[:, None]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 146, in decode\n    self._launch(\"paged_decode\", batch * g.heads, [*args, self.max_pages, float(scale)])\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 224, in _launch\n    raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]\n           ^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\kernels\\kv_cache.py\", line 81, in _as_cupy\n    return cp.from_dlpack(x)\n           ^^^^^^^^^^^^^^^^^\n  File \"cupy/_core/dlpack.pyx\", line 566, in cupy._core.dlpack.from_dlpack\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\_tensor.py\", line 1661, in __dlpack__\n    stream.wait_event(event)\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\streams.py\", line 63, in wait_event\n    event.wait(self)\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\streams.py\", line 223, in wait\n    super().wait(stream)\ntorch.AcceleratorError: CUDA error: operation would make the legacy stream depend on a capturing blocking stream\nSearch for `cudaErrorStreamCaptureImplicit' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nThe CUDA driver logged these messages, which may provide useful details:\nReturning 906 (CUDA_ERROR_STREAM_CAPTURE_IMPLICIT) from cuStreamWaitEvent\n\n\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 697, in run_section\n    record = {\"status\": \"completed\", \"result\": fn()}\n                                               ^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 333, in section_engine\n    engine.warm_up()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\utils\\_contextlib.py\", line 124, in decorate_context\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 355, in warm_up\n    self._run_decode(size, sampled)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 289, in _run_decode\n    with torch.cuda.graph(graph, pool=self._graph_memory):\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 1210, in __exit__\n    self.cuda_graph.capture_end()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 649, in capture_end\n    self.capture_end_pre()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 630, in capture_end_pre\n    super().capture_end_pre()\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n",
+          "seconds": 2.030999999999949,
+          "throttled_share": 0.0,
+          "telemetry": [
+            {
+              "t": 1.61,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.34",
+              "power.draw": "14.44",
+              "utilization.gpu": "0",
+              "memory.used": "401",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 1.73,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.54",
+              "power.draw": "16.37",
+              "utilization.gpu": "20",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 1.95,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.60",
+              "power.draw": "15.32",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 2.19,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.57",
+              "power.draw": "15.31",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 2.38,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.57",
+              "power.draw": "15.02",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 2.56,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.57",
+              "power.draw": "14.72",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 2.78,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.57",
+              "power.draw": "14.72",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 2.98,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.62",
+              "power.draw": "14.50",
+              "utilization.gpu": "0",
+              "memory.used": "145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 3.19,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "58.62",
+              "power.draw": "15.18",
+              "utilization.gpu": "0",
+              "memory.used": "1145",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 3.41,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.27",
+              "power.draw": "17.71",
+              "utilization.gpu": "63",
+              "memory.used": "3513",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            }
+          ]
+        }
+      ]
+    },
+    "traffic": {
+      "attempts": [
+        {
+          "status": "failed",
+          "error": "Traceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 697, in run_section\n    record = {\"status\": \"completed\", \"result\": fn()}\n                                               ^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 436, in section_traffic\n    began, tokens[e], stamps = engines[e](prompts, outputs)\n                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 425, in <lambda>\n    \"pageforge\": lambda *load: pageforge_run(model, warm, *load),\n                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 364, in pageforge_run\n    engine = make_engine(Timed, model, int(KV_BYTES // page), **options)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 263, in make_engine\n    return cls(model, pages, backend=BACKEND, graphs=True, **options)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 242, in __init__\n    super().__init__(*args, **kwargs)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 117, in __init__\n    self.backend = make(g, slots, max_pages)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 202, in __init__\n    super().__init__(geometry, slots, max_pages, device, **variant)\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 94, in __init__\n    self.pool = torch.zeros(shape, dtype=g.dtype, device=self.device)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n",
+          "seconds": 1.780999999999949,
+          "throttled_share": 0.0,
+          "telemetry": [
+            {
+              "t": 3.62,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.00",
+              "power.draw": "22.15",
+              "utilization.gpu": "3",
+              "memory.used": "3519",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 3.81,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.14",
+              "power.draw": "24.69",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 4.03,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.14",
+              "power.draw": "24.69",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 4.27,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.14",
+              "power.draw": "25.24",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 4.44,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.11",
+              "power.draw": "23.66",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 4.66,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.14",
+              "power.draw": "23.57",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 4.84,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.29",
+              "power.draw": "24.19",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 5.06,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.41",
+              "power.draw": "23.68",
+              "utilization.gpu": "0",
+              "memory.used": "641",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            },
+            {
+              "t": 5.3,
+              "clocks.sm": "2535",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.41",
+              "power.draw": "23.68",
+              "utilization.gpu": "0",
+              "memory.used": "1321",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000400"
+            }
+          ]
+        }
+      ]
+    },
+    "pressure": {
+      "attempts": [
+        {
+          "status": "failed",
+          "error": "Traceback (most recent call last):\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 290, in _run_decode\n    self._decode_body(size, sampled)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 297, in _decode_body\n    self._forward(view[\"tokens\"][:size, None], position[:, None], sampled)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 312, in _forward\n    out = self.model(input_ids=tokens, position_ids=positions, use_cache=False, logits_to_keep=1)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\generic.py\", line 939, in wrapper\n    output = func(self, *args, **kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 482, in forward\n    outputs: BaseModelOutputWithPast = self.model(\n                                       ^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\generic.py\", line 1068, in wrapper\n    output = func(self, *args, **kwargs)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\utils\\output_capturing.py\", line 286, in wrapper\n    outputs = func(self, *args, **kwargs)\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 413, in forward\n    hidden_states = decoder_layer(\n                    ^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\modeling_layers.py\", line 109, in __call__\n    return super().__call__(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 307, in forward\n    hidden_states, _ = self.self_attn(\n                       ^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1783, in _wrapped_call_impl\n    return self._call_impl(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\nn\\modules\\module.py\", line 1794, in _call_impl\n    return forward_call(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\transformers\\models\\qwen3\\modeling_qwen3.py\", line 266, in forward\n    attn_output, attn_weights = attention_interface(\n                                ^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 72, in _attention\n    return _engine._attend(module.layer_idx, query, key, value, scaling or query.shape[-1] ** -0.5), None\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 334, in _attend\n    return self.backend.decode(layer, q, k, v, scale)[:, None]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 146, in decode\n    self._launch(\"paged_decode\", batch * g.heads, [*args, self.max_pages, float(scale)])\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 224, in _launch\n    raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]\n           ^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\kernels\\kv_cache.py\", line 81, in _as_cupy\n    return cp.from_dlpack(x)\n           ^^^^^^^^^^^^^^^^^\n  File \"cupy/_core/dlpack.pyx\", line 566, in cupy._core.dlpack.from_dlpack\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\_tensor.py\", line 1661, in __dlpack__\n    stream.wait_event(event)\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\streams.py\", line 63, in wait_event\n    event.wait(self)\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\streams.py\", line 223, in wait\n    super().wait(stream)\ntorch.AcceleratorError: CUDA error: operation would make the legacy stream depend on a capturing blocking stream\nSearch for `cudaErrorStreamCaptureImplicit' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nThe CUDA driver logged these messages, which may provide useful details:\nReturning 906 (CUDA_ERROR_STREAM_CAPTURE_IMPLICIT) from cuStreamWaitEvent\n\n\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 697, in run_section\n    record = {\"status\": \"completed\", \"result\": fn()}\n                                               ^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 523, in section_pressure\n    alone = [pressure_run(engine, [p], [n]) for p, n in zip(prompts, outputs)]\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 487, in pressure_run\n    engine.warm_up()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\utils\\_contextlib.py\", line 124, in decorate_context\n    return func(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 355, in warm_up\n    self._run_decode(size, sampled)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 289, in _run_decode\n    with torch.cuda.graph(graph, pool=self._graph_memory):\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 1210, in __exit__\n    self.cuda_graph.capture_end()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 649, in capture_end\n    self.capture_end_pre()\n  File \"C:\\Users\\bharg\\AppData\\Local\\pf-gpu-venv\\Lib\\site-packages\\torch\\cuda\\graphs.py\", line 630, in capture_end_pre\n    super().capture_end_pre()\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n",
+          "seconds": 1.639999999999418,
+          "throttled_share": 0.0,
+          "telemetry": [
+            {
+              "t": 5.47,
+              "clocks.sm": "1695",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.45",
+              "power.draw": "15.04",
+              "utilization.gpu": "26",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 5.69,
+              "clocks.sm": "1695",
+              "clocks.mem": "7001",
+              "temperature.gpu": "59.41",
+              "power.draw": "15.30",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P3",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 5.91,
+              "clocks.sm": "1695",
+              "clocks.mem": "7001",
+              "temperature.gpu": "59.15",
+              "power.draw": "14.97",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P3",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 6.11,
+              "clocks.sm": "1695",
+              "clocks.mem": "7001",
+              "temperature.gpu": "59.09",
+              "power.draw": "13.69",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P3",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 6.3,
+              "clocks.sm": "1695",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.15",
+              "power.draw": "14.27",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 6.52,
+              "clocks.sm": "1695",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.15",
+              "power.draw": "14.27",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 6.72,
+              "clocks.sm": "1695",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.21",
+              "power.draw": "15.31",
+              "utilization.gpu": "0",
+              "memory.used": "661",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 6.92,
+              "clocks.sm": "1695",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.41",
+              "power.draw": "17.74",
+              "utilization.gpu": "56",
+              "memory.used": "2117",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            }
+          ]
+        }
+      ]
+    },
+    "packing": {
+      "attempts": [
+        {
+          "status": "failed",
+          "error": "Traceback (most recent call last):\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_1.py\", line 697, in run_section\n    record = {\"status\": \"completed\", \"result\": fn()}\n                                               ^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 575, in section_packing\n    engine = make_engine(Timed, model, pages, slots=batch, max_tokens=prefix + own + 2 * spare)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 263, in make_engine\n    return cls(model, pages, backend=BACKEND, graphs=True, **options)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\benchmarks\\gpu_session_2.py\", line 242, in __init__\n    super().__init__(*args, **kwargs)\n  File \"C:\\dev\\PageForge\\pageforge\\engine.py\", line 117, in __init__\n    self.backend = make(g, slots, max_pages)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 202, in __init__\n    super().__init__(geometry, slots, max_pages, device, **variant)\n  File \"C:\\dev\\PageForge\\pageforge\\backend.py\", line 94, in __init__\n    self.pool = torch.zeros(shape, dtype=g.dtype, device=self.device)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n",
+          "seconds": 2.141000000000531,
+          "throttled_share": 0.0,
+          "telemetry": [
+            {
+              "t": 7.12,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.03",
+              "power.draw": "19.50",
+              "utilization.gpu": "46",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 7.33,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.94",
+              "power.draw": "18.76",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 7.61,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.94",
+              "power.draw": "18.38",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 7.75,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.94",
+              "power.draw": "18.38",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 7.97,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.85",
+              "power.draw": "18.18",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 8.17,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.91",
+              "power.draw": "18.16",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 8.38,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.94",
+              "power.draw": "18.40",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 8.59,
+              "clocks.sm": "2115",
+              "clocks.mem": "8001",
+              "temperature.gpu": "60.03",
+              "power.draw": "19.58",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 8.81,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.62",
+              "power.draw": "15.89",
+              "utilization.gpu": "0",
+              "memory.used": "161",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            },
+            {
+              "t": 9.0,
+              "clocks.sm": "1605",
+              "clocks.mem": "8001",
+              "temperature.gpu": "59.62",
+              "power.draw": "15.89",
+              "utilization.gpu": "0",
+              "memory.used": "941",
+              "pstate": "P0",
+              "clocks_event_reasons.active": "0x0000000000000001"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "seconds": 9.094000000000051
+}
