@@ -1,10 +1,15 @@
 # PageForge
 
-**Paged KV-cache for LLM inference: a Rust page allocator, CUDA gather/scatter kernels, and a drop-in `transformers` cache.**
+**Paged KV-cache for LLM inference: a Rust allocator and scheduler, an attention kernel that reads pages in place, and a continuous batching engine for `transformers` models.**
 
 **[Live dashboard](https://page-forge-five.vercel.app/)** · [CI](.github/workflows/ci.yml) · numbers below come from [`benchmarks/results/`](benchmarks/results/)
 
 A from-scratch implementation of the core idea behind [vLLM's PagedAttention](https://arxiv.org/abs/2309.06180). Instead of reserving a KV-cache for `max_seq_len` tokens per sequence up front, sequences take fixed-size *pages* from a shared pool as they grow and hand them back when they finish.
+
+There are two ways in:
+
+- **`Engine`** (new in 0.3): many requests at once, with prefix sharing, and swap or recompute when memory runs out. **It has not run on a GPU yet.** Its tests run on the CPU, with the same kernel source.
+- **`PagedKVCache`**: a drop-in `transformers` cache for one sequence. Everything measured below is this one.
 
 Measured on an RTX 4070 Laptop GPU with GPT-2 small (fp16), on 2026-11-10:
 
@@ -21,7 +26,23 @@ What comes next, and why: [`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md)
 
 ---
 
-## Phase 4: sweeps, fused scatter, a second model, vLLM
+## The engine
+
+```
+requests -> Scheduler (Rust) -> one step of work -> Backend -> commit, or abort and nothing changed
+            pages, tables,       decode batch,      Cuda: NVRTC kernels, CUDA graphs
+            prefix index         prompt chunk,      Host: the same kernel source, compiled for the CPU
+                                 swap
+```
+
+- **Attention reads pages in place.** One launch per layer stores the new token and attends over all of a sequence's pages. No gather, no concatenation. A decode step makes one upload, and tests count both exactly.
+- **CPU and GPU should give the same bits.** `paged.cu` compiles with NVRTC and with a C++ compiler, uses only correctly rounded operations, and adds in a fixed order. 32 golden hashes are in the repository. That the 4070 gives them too is **not confirmed yet**.
+- **A stale block table entry cannot leak another request's memory.** Each entry carries its page's generation, and the kernel checks it. On a mismatch the request fails. All 275 injected faults were caught (measured, CPU). It does not catch a stale entry to a page that is still in use, see [the plan](docs/PAGEFORGE_2_PLAN.md#f-generation-tagged-pages-n1).
+- **Twice more KV than fits is fine.** Every request completes. With `exact=True` every logit has the same bits as in an uncontended run (measured on the CPU with tiny models).
+
+None of these ideas is new. The plan lists [who had them first](docs/PAGEFORGE_2_PLAN.md#2-research-findings). What is still open, and how it will be decided: [GPU session 2](benchmarks/GPU_SESSION_2_PROTOCOL.md).
+
+## Version 0.2: sweeps, fused scatter, a second model, vLLM
 
 Protocol written first: [`benchmarks/PHASE4_PROTOCOL.md`](benchmarks/PHASE4_PROTOCOL.md). Script: `benchmarks/phase4.py`; numbers: `benchmarks/results/phase4.json` and `vllm_gpt2.json`.
 
@@ -63,7 +84,7 @@ A server that pre-allocates `max_seq_len = 512` tokens per sequence (what `trans
 
 Hugging Face's default `DynamicCache` does not pre-allocate: it grows with `torch.cat` every step. Its byte count is close to PageForge's (69.6 MB vs 75.5 MB for the 32-sequence case above, measured). What paging adds over it is a **fixed, shared pool** with an allocator that can admit, bound and recycle sequences, which is what a server needs to schedule many requests in a known amount of memory.
 
-## Design
+## Design of the cache
 
 ```
 Forward pass:      reserve(seq 0, 9 tokens)   → step 0 may write [page 3]
@@ -87,7 +108,6 @@ PagedPool                                         pageforge/pool.py
     ├── _pageforge.PageForge  (Rust, PyO3)        pageforge-rs/src/
     │     pool.rs:  refcounts, FIFO free list, quarantine behind fences
     │     core.rs:  sequences, block tables, reserve → submit → commit | abort
-    │     owner.rs: one thread owns the core, others send it work (for the engine to come)
     └── pool_k, pool_v: (n_pages, page_size, n_layers × n_heads, head_dim)  fp16 / bf16
             │
             ▼
@@ -104,7 +124,7 @@ PagedPool                                         pageforge/pool.py
 - **The core is Rust with no dependencies, no Python and no CUDA.** That is what lets it run ten million steps in a simulator in seconds, and be model-checked. The PyO3 wrapper is a feature flag.
 - **Exact parity as the correctness bar.** `update()` returns the same `cat(past, new)` tensors `DynamicCache` does, so attention sees identical inputs and the logits match to the bit. Tests assert `== 0.0`, not a tolerance.
 
-Limits: one sequence per cache object (batch size 1), no `crop`, beam search or sliding-window layers, and attention still runs on a gathered contiguous copy rather than reading pages directly.
+Limits of `PagedKVCache`: one sequence per cache object (batch size 1), no `crop`, beam search or sliding-window layers, and attention runs on a gathered contiguous copy. The engine has none of these.
 
 ---
 
@@ -131,7 +151,7 @@ The mixed-length row runs the real allocator on random lengths until it is full.
 | PageForge `PagedKVCache`, per-layer scatter | 7.14 ms | 10.31 ms |
 | Overhead | **+88%** | **+75%** |
 
-Batch 1, 9-token prompt, 6 trials × 100 decode steps (10 warm-up each), CUDA events, trial order alternated. This is the older per-layer path (`fused_scatter=False`). The default fused path is measured in [Phase 4](#phase-4-sweeps-fused-scatter-a-second-model-vllm).
+Batch 1, 9-token prompt, 6 trials × 100 decode steps (10 warm-up each), CUDA events, trial order alternated. This is the older per-layer path (`fused_scatter=False`). The default fused path is measured in [the 0.2 sweeps](#version-02-sweeps-fused-scatter-a-second-model-vllm).
 
 **Where the overhead goes** (`uv run python benchmarks/profile_decode.py`, [`results/profile.json`](benchmarks/results/profile.json)): GPU busy time per decode step is the same for both caches, 1.75 ms paged vs 1.79 ms `DynamicCache`, even though the paged step launches 27 more kernels (2 gathers, 24 per-layer scatters, one page-table upload). The difference is on the CPU: the paged update path spends **3.3 ms of host time per step** in Python and CuPy launch code, which matches the 3.35 ms P50 gap. At batch 1, GPT-2 decode is launch-bound for both caches, so the fix is fewer, cheaper launches, not faster kernels.
 
@@ -159,17 +179,21 @@ uv run python benchmarks/gpu_record.py     # does the recorded GPU run match thi
 
 | Suite | What it checks | GPU |
 |---|---|---|
-| `pageforge-rs` (`cargo test`) | Core rules, the four audited defects, linear-time free, and random call sequences whose every reply must match a naive reference model | no |
-| `pageforge-rs/sim` (`cargo run --release -p pageforge-sim`) | The core under random device timing and injected faults; see below | no |
+| `pageforge-rs` (`cargo test`) | Core, scheduler and prefix index rules, the four audited defects, linear-time free, and random call sequences whose every reply must match a naive reference model | no |
+| `pageforge-rs/sim` (`cargo run --release -p pageforge-sim`) | Core, scheduler and prefix index under random device timing and injected faults; see below | no |
 | `cargo kani` | Proofs that no operation breaks the page rules, from any valid state of a three-page pool | no |
-| `cargo mutants` | Changes the allocator in every way it can think of and fails if the tests miss one | no |
+| `cargo mutants` | Changes the Rust code in every way it can think of and fails if the tests miss one | no |
 | `tests/test_allocator.py`, `tests/test_pool.py` | The bindings, and pages waiting for (stand-in) CUDA events | no |
 | `tests/test_cache_cpu.py` | `PagedKVCache` in tiny GPT-2 and Llama models, with CPU stand-ins for the kernels: logits identical to `DynamicCache`, failed forwards retried, no aliasing, no leaks | no |
+| `tests/test_paged.py` | The decode kernel on the CPU: fp64 reference, golden hashes, stale entries, any thread order, sanitizers, NVRTC for sm_89 | no |
+| `tests/test_engine.py` | The engine on the CPU with tiny GPT-2, Llama and Qwen3 models: logits, sharing, failures at every point, twice more KV than fits, replayed graphs | no |
+| `tests/test_gpu_session_1.py`, `tests/test_gpu_session_2.py`, `tests/test_flash.py` | Rehearsals of the GPU sessions, and the FlashAttention baseline's parameters | no |
 | `tests/test_cli.py`, `tests/test_gpu_record.py` | CLI output is computed, CPU runs cannot overwrite GPU results | no |
 | `tests/test_kernels.py`, `tests/test_fused_scatter.py` | The real CUDA kernels, bit for bit | yes |
 | `tests/test_cache.py` | GPT-2 logits identical to `DynamicCache` over 50 steps, `model.generate()` parity, interleaving, reuse | yes |
+| `tests/test_paged_gpu.py`, `tests/test_engine_gpu.py` | Golden hashes, stale entries, graphs against eager execution, and the engine under pressure and out of memory, on the GPU | yes |
 
-**Simulator.** The device has several streams, and its memory records which request, step, position and layer wrote each slot, so any wrong read is caught when it happens. Faults: a pass that dies after any layer, a full pool, cancellation at any moment, late fences, failed swaps, and prefix hashes cut to 4 bits so that they collide. A violation prints the command that replays it from its seed. Six planted bugs check that the simulator notices. The scheduler, prefix index and swapping in it are small stand-ins until PageForge has real ones.
+**Simulator.** The device has several streams, and its memory records which request, step, position and layer wrote each slot, so any wrong read is caught when it happens. Faults: a pass that dies after any layer, a full pool, cancellation at any moment, late fences, failed swaps, and prefix hashes cut to 4 bits so that they collide. A violation prints the command that replays it from its seed. Planted bugs check that the simulator notices.
 
 A complete run on the GPU machine writes `benchmarks/results/gpu_attestation.json`: commit, device, driver and a hash of every GPU-relevant file. When one of those files changes, CI reports "GPU unverified" and the release gate fails until the GPU tests run again.
 
@@ -192,6 +216,29 @@ Dashboard: `cd dashboard && npm install && npm run dev`. It reads the JSON files
 ---
 
 ## Usage
+
+### Engine
+
+```python
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from pageforge.engine import Engine, Sampling
+
+name = "Qwen/Qwen3-0.6B"
+tok = AutoTokenizer.from_pretrained(name)
+model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16).cuda()
+
+engine = Engine(model, pages=1024, slots=32, swap_bytes=2 * 10**9)  # 1024 pages of 16 tokens: 1.9 GB
+prompts = [tok(p).input_ids for p in ("The quick brown fox", "Paging works because")]
+for done in engine.generate(prompts, 64, stop=[tok.eos_token_id]):
+    print(tok.decode(done.tokens))
+
+request = engine.add(prompts[0], 64, sampling=Sampling(temperature=0.8, top_k=40, seed=1))
+while not (finished := engine.step()):  # one step for all requests; returns those that ended with it
+    pass
+```
+
+Llama, Qwen3 and GPT-2 are tested. One GPU, greedy or top-k sampling, no HTTP server. It also runs on the CPU, slowly, if a C++ compiler is installed.
 
 ### Single sequence
 
@@ -276,7 +323,7 @@ pageforge demo                         # animated view of the allocator
 
 ## Roadmap
 
-[`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md) is the plan, with the evidence for each step and the results that would change it. In order: transactional core and simulator, attention that reads pages directly, continuous batching with prefix sharing, swap under memory pressure.
+[`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md) is the plan, with the evidence for each step and the results that would change it. Built: transactional core and simulator, attention that reads pages directly, continuous batching with prefix sharing, swap under memory pressure. Next: their confirmation on the GPU, which also decides whether to read shared prefixes only once per batch.
 
 ---
 
