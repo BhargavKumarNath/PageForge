@@ -1,0 +1,48 @@
+{
+  "recorded_at": "2026-12-29T16:29:24+00:00",
+  "commit": "e4cd71c0920155dc137625c8357711434605b295",
+  "dirty_files": [
+    "M benchmarks/results/tests.json",
+    " M dashboard/lib/measured/tests.json",
+    "?? benchmarks/results/gpu_attestation.json"
+  ],
+  "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "vram_bytes": 8585216000,
+  "sm": "sm_89",
+  "driver": "621.24",
+  "torch": "2.14.1+cu130",
+  "torch_cuda": "13.0",
+  "cupy": "14.2.0",
+  "transformers": "5.17.0",
+  "python": "3.12.10",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "gpu_tests": {
+    "passed": 67,
+    "failed": 0,
+    "not_run": 0
+  },
+  "files_sha256": "16db7e97aacd954446baf68e39a46d99fe9b1d3d729597883f1873c726d69fe8",
+  "files": {
+    "pageforge-rs/Cargo.lock": "7f6c3c618626c854e897849e1606d9a2d601704a7eb9353e9cd860b06996ecba",
+    "pageforge-rs/Cargo.toml": "4d64ee7314035ab9104fdcd2344017569a89d83d9f7dc22894ecc03cd3312b57",
+    "pageforge-rs/src/core.rs": "8cf89717b87451254f35679ed14f1c24936778ff82c1d928fb10fd2cfbe31581",
+    "pageforge-rs/src/core/tests.rs": "ae3afc7ee7e8db01299eaca04faeaf8d137caddf4fbb7482893217a56aa42dbf",
+    "pageforge-rs/src/lib.rs": "057a647d771f9a4917117b8aa06653e0e7cc670c42d0493298a8f0f261f551e9",
+    "pageforge-rs/src/owner.rs": "9ce2d36684dfdad77f67b2f274ffcc23b8ebb2ffe9dcaef7255bf31a1dc04537",
+    "pageforge-rs/src/pool.rs": "31801a62c76d07df633381ade5d9bddcc1fb07bb3cacbd06181c6b4646e95b4c",
+    "pageforge-rs/src/pool/proofs.rs": "76c2bd380f681d198f55348dd6e5d48090417f0ad9fdee90f48f5b52813ae9d1",
+    "pageforge-rs/src/python.rs": "0f5236ca3dce3912680cfefa7649c8adae31185b0559e9ce4f19ac8636d28b56",
+    "pageforge/__init__.py": "56b5e91c3bb77ab933c25fd65eba883419bdc5691cc94cb9dc840e8f4e3674eb",
+    "pageforge/bridge.py": "a29b7b9631a96934b46e1b586ecf9befcf5a9accac54c9025acac881055c2c34",
+    "pageforge/cache.py": "add3b601d8d32dc8ca1a70f04656568c93a3dfc1ccce687d8c1cd6b4d145e086",
+    "pageforge/kernels/__init__.py": "00723593036cd392d541e7168fa69920684f30efca6b0f132d3dfb5324cbca89",
+    "pageforge/kernels/kv_cache.py": "80018317f5f235c1423e8b95f1dd3c74cb28db85c1efb1c110ef1afe251e7b79",
+    "pageforge/pool.py": "7b569b7a2c80e175ea038893f1223e2c7daf34e0ccdd73e5ee9ce5b6321b259d",
+    "tests/conftest.py": "ca755b3a57d646ae020763e169a20d57095d464abf79183835836a7a95dbf655",
+    "tests/test_cache.py": "f448187fde6d370d99343ea5f545785fbf5b5e54866f8b9d77841bcd13c0a264",
+    "tests/test_fused_scatter.py": "d3e4cead9ceedd4e7ee9cb42741c090ca828d204996e65cf9caaaa3d83917219",
+    "tests/test_gpu_record.py": "c9f25a48fbab5b3d2a4c4365c8a3aabddf04d8708ce2f2d869a40985470033d2",
+    "tests/test_kernels.py": "a17268f6aecdf50b5c45b77fa7cb8bde529d6de8e34d66431bcf327ea8b8fd32",
+    "uv.lock": "08c5fc11e2133d6b9bfcc141e841a5a63852b9aec971b91a17d462b91848fdfa"
+  }
+}
