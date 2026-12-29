@@ -1,10 +1,10 @@
 {
-  "recorded_at": "2026-12-29T16:29:24+00:00",
-  "commit": "e4cd71c0920155dc137625c8357711434605b295",
+  "recorded_at": "2026-12-29T16:36:57+00:00",
+  "commit": "fa8a12c4ba04681b710ff2b769516de19129bb44",
   "dirty_files": [
-    "M benchmarks/results/tests.json",
-    " M dashboard/lib/measured/tests.json",
-    "?? benchmarks/results/gpu_attestation.json"
+    "M benchmarks/results/gpu_attestation.json",
+    " M benchmarks/results/tests.json",
+    " M dashboard/lib/measured/tests.json"
   ],
   "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
   "vram_bytes": 8585216000,
