@@ -23,12 +23,14 @@ fn any_pool(places: [Place; N]) -> PagePool {
     let mut pool = PagePool {
         free: VecDeque::with_capacity(N),
         refs: vec![0; N],
+        gens: vec![0; N],
         last_use: vec![0; N],
         quarantine: BinaryHeap::with_capacity(N),
         completed,
     };
     for i in 0..N {
         pool.last_use[i] = kani::any();
+        pool.gens[i] = kani::any();
         match places[i] {
             Free => {
                 kani::assume(pool.last_use[i] <= completed);
@@ -70,6 +72,10 @@ fn same_refs(a: &PagePool, b: &PagePool) -> bool {
     (0..N).all(|i| a.refs[i] == b.refs[i])
 }
 
+fn same_gens(a: &PagePool, b: &PagePool) -> bool {
+    (0..N).all(|i| a.gens[i] == b.gens[i])
+}
+
 #[kani::proof]
 #[kani::unwind(5)]
 fn new_pool_is_valid() {
@@ -77,7 +83,7 @@ fn new_pool_is_valid() {
     assert!(valid(&pool) && pool.free_count() == N);
 }
 
-/// All-or-nothing, and never a page that is in use or still behind a fence.
+/// All-or-nothing, never a page that is in use or still behind a fence, and a new generation for exactly those taken.
 fn alloc(places: [Place; N]) {
     let before = any_pool(places);
     let free = before.free_count();
@@ -89,8 +95,15 @@ fn alloc(places: [Place; N]) {
                 for &p in &pages {
                     assert!(places[p as usize] == Free && pool.refs[p as usize] == 1);
                 }
+                for i in 0..N {
+                    let taken = u32::from(places[i] == Free && pool.refs[i] == 1);
+                    assert!(pool.gens[i] == before.gens[i].wrapping_add(taken));
+                }
             }
-            Err(_) => assert!(n > free && same_refs(&pool, &before) && pool.free_count() == free),
+            Err(_) => {
+                assert!(n > free && same_refs(&pool, &before) && same_gens(&pool, &before));
+                assert!(pool.free_count() == free);
+            }
         }
         assert!(pool.quarantined_count() == before.quarantined_count() && valid(&pool));
     }
@@ -102,16 +115,18 @@ fn share_and_release(places: [Place; N]) {
     for p in (0..N).filter(|&p| places[p] == Held) {
         let mut pool = before.clone();
         let page = [p as PageId];
-        pool.share(&page);
-        assert!(pool.refs[p] == before.refs[p] + 1 && valid(&pool));
-
-        let mut pool = before.clone();
         let fence: Fence = kani::any();
         let last = before.last_use[p].max(fence);
+        pool.share(&page, fence);
+        assert!(pool.refs[p] == before.refs[p] + 1 && pool.last_use[p] == last);
+        assert!(same_gens(&pool, &before) && valid(&pool));
+
+        let mut pool = before.clone();
         pool.release(&page, fence);
         assert!(pool.refs[p] == before.refs[p] - 1 && pool.last_use[p] == last);
         let freed = pool.free_count() == before.free_count() + 1;
-        assert!(freed == (before.refs[p] == 1 && last <= pool.completed) && valid(&pool));
+        assert!(freed == (before.refs[p] == 1 && last <= pool.completed));
+        assert!(same_gens(&pool, &before) && valid(&pool));
     }
 }
 
@@ -121,7 +136,7 @@ fn retire(places: [Place; N]) {
     let mut pool = before.clone();
     let fence: Fence = kani::any();
     pool.retire(fence);
-    assert!(pool.completed == before.completed.max(fence) && same_refs(&pool, &before));
+    assert!(pool.completed == before.completed.max(fence) && same_refs(&pool, &before) && same_gens(&pool, &before));
     let due = (0..N).filter(|&i| places[i] == Quarantined && before.last_use[i] <= fence).count();
     assert!(pool.free_count() == before.free_count() + due && valid(&pool));
 }

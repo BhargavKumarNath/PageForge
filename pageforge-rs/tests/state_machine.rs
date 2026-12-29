@@ -15,6 +15,9 @@ enum Call {
     Create,
     Fork(SeqId, usize),
     Free(SeqId),
+    Pin(SeqId, usize),
+    Unpin(PageId),
+    Adopt(Vec<PageId>),
     Reserve(Vec<(SeqId, usize)>),
     Submit(StepId),
     Commit(StepId),
@@ -30,6 +33,8 @@ enum Reply {
     Pages(Vec<PageId>),
     Plan(StepPlan),
     Fence(Fence),
+    Was(bool),
+    Adopted(Option<SeqId>),
     Done,
     Error(CoreError),
 }
@@ -46,6 +51,8 @@ struct SeqModel {
 struct StepModel {
     /// Sequence, new tokens, new pages.
     work: Vec<(SeqId, usize, Vec<PageId>)>,
+    /// Shared tails that the first new page of a sequence takes the place of.
+    replaced: BTreeMap<SeqId, PageId>,
     fence: Option<Fence>,
 }
 
@@ -56,6 +63,8 @@ struct Model {
     free: Vec<PageId>,
     waiting: Vec<(Fence, PageId)>,
     last_use: BTreeMap<PageId, Fence>,
+    handed_out: BTreeMap<PageId, u32>,
+    pins: Vec<PageId>,
     seqs: BTreeMap<SeqId, SeqModel>,
     steps: BTreeMap<StepId, StepModel>,
     created: u64,
@@ -73,6 +82,8 @@ impl Model {
             free: (0..n_pages as PageId).collect(),
             waiting: Vec::new(),
             last_use: BTreeMap::new(),
+            handed_out: BTreeMap::new(),
+            pins: Vec::new(),
             seqs: BTreeMap::new(),
             steps: BTreeMap::new(),
             created: 0,
@@ -91,18 +102,30 @@ impl Model {
         self.steps.values().any(|t| t.work.iter().any(|(s, ..)| *s == seq))
     }
 
-    fn held(&self, page: PageId) -> bool {
-        self.seqs.values().any(|s| s.pages.contains(&page))
-            || self.steps.values().any(|t| t.work.iter().any(|(.., pages)| pages.contains(&page)))
+    fn holders(&self, page: PageId) -> usize {
+        self.seqs.values().filter(|s| s.pages.contains(&page)).count()
+            + self.steps.values().flat_map(|t| &t.work).filter(|(.., pages)| pages.contains(&page)).count()
+            + self.pins.iter().filter(|&&p| p == page).count()
+    }
+
+    /// Somebody used these pages under `fence`, and says so because they are about to be shared or let go of.
+    fn used(&mut self, pages: &[PageId], fence: Fence) {
+        for &p in pages {
+            let last = self.last_use.entry(p).or_default();
+            *last = fence.max(*last);
+        }
+    }
+
+    fn last_use(&self, page: PageId) -> Fence {
+        self.last_use.get(&page).copied().unwrap_or(0)
     }
 
     /// The pages have just been taken off a table or a step that used them under `fence`.
     fn let_go(&mut self, pages: &[PageId], fence: Fence) {
+        self.used(pages, fence);
         for &p in pages {
-            let last = self.last_use.entry(p).or_default();
-            *last = fence.max(*last);
-            let last = *last;
-            if self.held(p) {
+            let last = self.last_use(p);
+            if self.holders(p) > 0 {
                 continue;
             }
             if last <= self.passed {
@@ -120,19 +143,22 @@ impl Model {
         }
     }
 
-    fn add(&mut self, len: usize, pages: Vec<PageId>) -> SeqId {
+    fn add(&mut self, len: usize, pages: Vec<PageId>, fence: Fence) -> SeqId {
         self.created += 1;
-        self.seqs.insert(self.created - 1, SeqModel { len, pages, freed: false, fence: 0 });
+        self.seqs.insert(self.created - 1, SeqModel { len, pages, freed: false, fence });
         self.created - 1
     }
 
     fn close(&mut self, step: StepId, commit: bool) {
         let t = self.steps.remove(&step).unwrap();
         for (seq, n_new, pages) in t.work {
+            let old = t.replaced.get(&seq).copied();
             if commit {
                 let s = self.seqs.get_mut(&seq).unwrap();
                 s.len += n_new;
+                s.pages.retain(|&p| Some(p) != old);
                 s.pages.extend(pages);
+                self.let_go(&Vec::from_iter(old), t.fence.unwrap());
             } else {
                 self.let_go(&pages, t.fence.unwrap_or(0));
             }
@@ -142,15 +168,48 @@ impl Model {
 
     fn call(&mut self, call: &Call) -> Result<Reply, CoreError> {
         Ok(match call {
-            Call::Create => Reply::Seq(self.add(0, Vec::new())),
+            Call::Create => Reply::Seq(self.add(0, Vec::new(), 0)),
             Call::Fork(parent, tokens) => {
                 let s = self.live(*parent)?;
-                if *tokens > s.len || tokens % self.page_size != 0 {
+                if *tokens > s.len {
                     return Err(CoreError::InvalidPrefix { tokens: *tokens, committed: s.len });
                 }
-                let pages = s.pages[..tokens / self.page_size].to_vec();
-                Reply::Seq(self.add(*tokens, pages))
+                if self.busy(*parent) && tokens % self.page_size != 0 {
+                    return Err(CoreError::SequenceBusy(*parent));
+                }
+                let fence = s.fence;
+                let covering = s.pages.iter().zip((0..*tokens).step_by(self.page_size));
+                let pages: Vec<PageId> = covering.map(|(&p, _)| p).collect();
+                self.used(&pages, fence);
+                Reply::Seq(self.add(*tokens, pages, fence))
             }
+            Call::Pin(seq, index) => {
+                let s = self.live(*seq)?;
+                let tokens = (index + 1) * self.page_size;
+                if tokens > s.len {
+                    return Err(CoreError::InvalidPrefix { tokens, committed: s.len });
+                }
+                let (page, fence) = (s.pages[*index], s.fence);
+                let new = !self.pins.contains(&page);
+                if new {
+                    self.pins.push(page);
+                    self.used(&[page], fence);
+                }
+                Reply::Was(new)
+            }
+            Call::Unpin(page) => {
+                let pinned = self.pins.contains(page);
+                if pinned {
+                    self.pins.retain(|p| p != page);
+                    self.let_go(&[*page], 0);
+                }
+                Reply::Was(pinned)
+            }
+            Call::Adopt(pages) => Reply::Adopted(pages.iter().all(|p| self.pins.contains(p)).then(|| {
+                let fence = pages.iter().map(|&p| self.last_use(p)).max().unwrap_or(0);
+                self.used(pages, fence);
+                self.add(pages.len() * self.page_size, pages.clone(), fence)
+            })),
             Call::Free(seq) => {
                 let pages = self.live(*seq)?.pages.clone();
                 self.seqs.get_mut(seq).unwrap().freed = true;
@@ -159,6 +218,7 @@ impl Model {
             }
             Call::Reserve(work) => {
                 let mut wanted: Vec<u128> = Vec::new();
+                let mut replaced = BTreeMap::new();
                 for (i, &(seq, n_new)) in work.iter().enumerate() {
                     let s = self.live(seq)?;
                     if self.busy(seq) || work[..i].iter().any(|(other, _)| *other == seq) {
@@ -167,8 +227,13 @@ impl Model {
                     let mut capacity = (s.pages.len() * self.page_size) as u128;
                     let tokens = (s.len as u128 + n_new as u128).min(usize::MAX as u128);
                     let missing = tokens.saturating_sub(capacity);
+                    let room = capacity > s.len as u128;
                     capacity = self.page_size as u128;
-                    wanted.push(missing / capacity + u128::from(missing % capacity != 0));
+                    let shared = room && n_new > 0 && self.holders(s.pages[s.pages.len() - 1]) > 1;
+                    if shared {
+                        replaced.insert(seq, s.pages[s.pages.len() - 1]);
+                    }
+                    wanted.push(missing / capacity + u128::from(missing % capacity != 0) + u128::from(shared));
                 }
                 let requested = wanted.iter().sum::<u128>().min(usize::MAX as u128) as usize;
                 if requested > self.free.len() {
@@ -177,15 +242,23 @@ impl Model {
                 }
                 let step = self.reserved;
                 self.reserved += 1;
-                let (mut plan, mut reservations) = (StepPlan { step, seqs: Vec::new() }, Vec::new());
+                let (mut plan, mut reservations) =
+                    (StepPlan { step, seqs: Vec::new(), copies: Vec::new() }, Vec::new());
                 for (&(seq, n_new), n) in work.iter().zip(wanted) {
                     let new: Vec<PageId> = (0..n).map(|_| self.free.remove(0)).collect();
+                    for p in &new {
+                        *self.handed_out.entry(*p).or_default() += 1;
+                    }
                     let s = &self.seqs[&seq];
-                    let pages = s.pages.iter().chain(&new).copied().collect();
-                    plan.seqs.push(PlannedSeq { seq, past_len: s.len, n_new, pages });
+                    let old = replaced.get(&seq);
+                    plan.copies.extend(old.map(|&p| (p, new[0])));
+                    let kept: Vec<PageId> = s.pages.iter().copied().filter(|p| Some(p) != old).collect();
+                    let after = kept.last().map_or(0, |&p| self.last_use(p)).max(s.fence);
+                    let pages = kept.iter().chain(&new).copied().collect();
+                    plan.seqs.push(PlannedSeq { seq, past_len: s.len, n_new, pages, after });
                     reservations.push((seq, n_new, new));
                 }
-                self.steps.insert(step, StepModel { work: reservations, fence: None });
+                self.steps.insert(step, StepModel { work: reservations, replaced, fence: None });
                 Reply::Plan(plan)
             }
             Call::Submit(step) => {
@@ -256,6 +329,12 @@ impl ReferenceStateMachine for Model {
                 move |(s, pages, extra)| Call::Fork(s, pages * page_size + extra)
             }),
             2 => seq().prop_map(Call::Free),
+            2 => (seq(), 0usize..4).prop_map(|(s, index)| Call::Pin(s, index)),
+            1 => (0..state.n_pages as PageId).prop_map(Call::Unpin),
+            1 => match state.pins.len() {
+                0 => Just(Call::Adopt(vec![0])).boxed(),
+                n => prop::sample::subsequence(state.pins.clone(), 0..=n).prop_map(Call::Adopt).boxed(),
+            },
             6 => prop::collection::vec((seq(), n_new), 0..4).prop_map(Call::Reserve),
             5 => step().prop_map(Call::Submit),
             5 => step().prop_map(Call::Commit),
@@ -286,6 +365,9 @@ impl StateMachineTest for Real {
             Call::Create => Ok(Reply::Seq(core.create_seq())),
             Call::Fork(seq, tokens) => core.fork_prefix(seq, tokens).map(Reply::Seq),
             Call::Free(seq) => core.free_seq(seq).map(Reply::Pages),
+            Call::Pin(seq, index) => core.pin(seq, index).map(Reply::Was),
+            Call::Unpin(page) => Ok(Reply::Was(core.unpin(page))),
+            Call::Adopt(pages) => Ok(Reply::Adopted(core.adopt(&pages))),
             Call::Reserve(work) => core.reserve(&work).map(Reply::Plan),
             Call::Submit(step) => core.submit(step).map(Reply::Fence),
             Call::Commit(step) => core.commit(step).map(|()| Reply::Done),
@@ -301,6 +383,10 @@ impl StateMachineTest for Real {
         assert_eq!((core.free_pages(), core.quarantined_pages()), (model.free.len(), model.waiting.len()));
         assert_eq!(core.used_pages(), model.n_pages - model.free.len() - model.waiting.len());
         assert_eq!(core.issued_fence(), model.issued);
+        for page in 0..model.n_pages as PageId {
+            assert_eq!(core.holders(page), model.holders(page));
+            assert_eq!(core.generation(page), model.handed_out.get(&page).copied().unwrap_or(0));
+        }
         assert_eq!(core.num_sequences(), model.seqs.values().filter(|s| !s.freed).count());
         for seq in 0..=model.created {
             let want = model.live(seq).ok();

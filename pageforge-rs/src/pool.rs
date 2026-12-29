@@ -18,7 +18,10 @@ pub(crate) struct PagePool {
     /// FIFO, so reuse order is deterministic and writes spread over the pool.
     free: VecDeque<PageId>,
     refs: Vec<u32>,
-    /// Latest fence that may touch each page.
+    /// How often each page has been handed out. A block table entry that carries an older number is stale.
+    gens: Vec<u32>,
+    /// Latest fence that may touch each page, as far as its holders have reported it: they do so when they share it or
+    /// let go of it.
     last_use: Vec<Fence>,
     quarantine: BinaryHeap<Reverse<(Fence, PageId)>>,
     /// Every fence up to and including this one has passed.
@@ -41,6 +44,7 @@ impl PagePool {
         Ok(Self {
             free: (0..end).collect(),
             refs: vec![0; total],
+            gens: vec![0; total],
             last_use: vec![0; total],
             quarantine: BinaryHeap::new(),
             completed: 0,
@@ -59,6 +63,18 @@ impl PagePool {
         self.quarantine.len()
     }
 
+    pub fn refs(&self, page: PageId) -> u32 {
+        self.refs[page as usize]
+    }
+
+    pub fn generation(&self, page: PageId) -> u32 {
+        self.gens[page as usize]
+    }
+
+    pub fn last_use(&self, page: PageId) -> Fence {
+        self.last_use[page as usize]
+    }
+
     /// Take `n` pages with refcount 1. All-or-nothing: on error nothing changes.
     pub fn alloc(&mut self, n: usize) -> Result<Vec<PageId>, CoreError> {
         if n > self.free.len() {
@@ -71,16 +87,18 @@ impl PagePool {
         let pages: Vec<PageId> = self.free.drain(..n).collect();
         for &p in &pages {
             self.refs[p as usize] = 1;
+            self.gens[p as usize] = self.gens[p as usize].wrapping_add(1);
         }
         Ok(pages)
     }
 
-    /// Add one reference to each held page.
-    pub fn share(&mut self, pages: &[PageId]) {
+    /// Add one reference to each held page. `fence` is the last one under which the sharing holder used them.
+    pub fn share(&mut self, pages: &[PageId], fence: Fence) {
         for &p in pages {
-            let refs = &mut self.refs[p as usize];
-            assert!(*refs > 0, "page {p} shared while not held");
-            *refs += 1;
+            let i = p as usize;
+            assert!(self.refs[i] > 0, "page {p} shared while not held");
+            self.refs[i] += 1;
+            self.last_use[i] = self.last_use[i].max(fence);
         }
     }
 
@@ -151,7 +169,7 @@ mod tests {
     fn a_page_waits_for_the_last_fence_of_all_its_holders() {
         let mut pool = PagePool::new(2).unwrap();
         let pages = pool.alloc(1).unwrap();
-        pool.share(&pages);
+        pool.share(&pages, 0);
         pool.release(&pages, 7); // the later fence is released first
         assert_eq!((pool.free_count(), pool.quarantined_count()), (1, 0));
         pool.release(&pages, 3);
@@ -161,6 +179,28 @@ mod tests {
         pool.retire(7);
         assert_eq!((pool.free_count(), pool.quarantined_count()), (2, 0));
         pool.check(&[0, 0]).unwrap();
+    }
+
+    #[test]
+    fn every_use_of_a_page_has_its_own_generation() {
+        let mut pool = PagePool::new(1).unwrap();
+        for generation in 1..=3 {
+            let pages = pool.alloc(1).unwrap();
+            pool.share(&pages, 0);
+            pool.release(&pages, 0);
+            assert_eq!((pool.generation(0), pool.refs(0)), (generation, 1));
+            pool.release(&pages, 0);
+            assert_eq!(pool.generation(0), generation);
+        }
+    }
+
+    #[test]
+    fn sharing_reports_the_fence_of_the_sharer() {
+        let mut pool = PagePool::new(1).unwrap();
+        let pages = pool.alloc(1).unwrap();
+        pool.share(&pages, 4);
+        pool.share(&pages, 2);
+        assert_eq!(pool.last_use(0), 4);
     }
 
     #[test]
@@ -189,7 +229,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "shared while not held")]
     fn sharing_a_free_page_panics() {
-        PagePool::new(1).unwrap().share(&[0]);
+        PagePool::new(1).unwrap().share(&[0], 0);
     }
 
     /// `check` guards every other test, so each of its complaints is provoked once.

@@ -16,10 +16,13 @@
 //!
 //! Fences protect pages that change hands, not pages a sequence keeps: after an abort, late writes of the failed step
 //! still land in the tail page that the retry writes. The device must therefore run the steps of one sequence in order
-//! (one stream, or a wait on the previous fence). A fork counts as a step of its parent too.
+//! (one stream, or a wait on the fence in [`PlannedSeq::after`]).
 //!
-//! Sequence ids are issued here and never reused. Pages are shared only through [`Core::fork_prefix`], and only when
-//! full. Full pages are never written again, so no copy-on-write is needed yet.
+//! Sequence ids are issued here and never reused. Sequences share pages through [`Core::fork_prefix`] and
+//! [`Core::adopt`]. A step never writes a page that somebody else holds: if a sequence is to grow into such a page, the
+//! plan gives it a new one and lists the pair in [`StepPlan::copies`].
+//!
+//! Full pages can also be pinned, which keeps them when no sequence holds them. The prefix index does that.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -51,7 +54,7 @@ pub enum CoreError {
     AlreadySubmitted(StepId),
     /// `retire` of a fence that was never issued.
     UnknownFence(Fence),
-    /// A shared prefix must be whole pages that the parent has committed.
+    /// A shared prefix must be committed by the parent.
     InvalidPrefix {
         tokens: usize,
         committed: usize,
@@ -72,7 +75,7 @@ impl fmt::Display for CoreError {
             Self::AlreadySubmitted(id) => write!(f, "step {id} was already submitted"),
             Self::UnknownFence(id) => write!(f, "fence {id} was never issued"),
             Self::InvalidPrefix { tokens, committed } => {
-                write!(f, "cannot share {tokens} tokens: need whole pages within the {committed} committed")
+                write!(f, "cannot share {tokens} tokens: only {committed} are committed")
             }
             Self::InvalidConfig(msg) => write!(f, "invalid configuration: {msg}"),
         }
@@ -91,12 +94,16 @@ pub struct PlannedSeq {
     pub n_new: usize,
     /// Block table for the step: page `i` holds tokens `i * page_size..(i + 1) * page_size`.
     pub pages: Vec<PageId>,
+    /// The step must not touch this sequence's pages before this fence.
+    pub after: Fence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepPlan {
     pub step: StepId,
     pub seqs: Vec<PlannedSeq>,
+    /// Pages to copy, `(from, to)`, before anything else in the step. `to` is already in the block tables above.
+    pub copies: Vec<(PageId, PageId)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -115,6 +122,8 @@ struct Sequence {
 struct Reservation {
     seq: SeqId,
     n_new: usize,
+    /// Shared tail page that the first of `new_pages` takes the place of.
+    replaces: Option<PageId>,
     new_pages: Vec<PageId>,
 }
 
@@ -131,6 +140,8 @@ pub struct Core {
     // BTreeMap rather than HashMap: iteration order is part of being reproducible from a seed.
     seqs: BTreeMap<SeqId, Sequence>,
     steps: BTreeMap<StepId, Step>,
+    /// Pages kept without a sequence, once each.
+    pins: BTreeSet<PageId>,
     next_seq: SeqId,
     next_step: StepId,
     issued: Fence,
@@ -146,6 +157,7 @@ impl Core {
             page_size,
             seqs: BTreeMap::new(),
             steps: BTreeMap::new(),
+            pins: BTreeSet::new(),
             next_seq: 0,
             next_step: 0,
             issued: 0,
@@ -159,15 +171,56 @@ impl Core {
         self.insert(Sequence::default())
     }
 
-    /// New sequence sharing the first `tokens` committed tokens of `parent`, which must be whole pages.
+    /// New sequence sharing the first `tokens` committed tokens of `parent`. While `parent` is in an open step they must
+    /// be whole pages, because the step may be writing the page after them.
     pub fn fork_prefix(&mut self, parent: SeqId, tokens: usize) -> Result<SeqId, CoreError> {
         let source = self.live(parent)?;
-        if tokens > source.len || tokens % self.page_size != 0 {
+        if tokens > source.len {
             return Err(CoreError::InvalidPrefix { tokens, committed: source.len });
         }
-        let pages = source.pages[..tokens / self.page_size].to_vec();
-        self.pool.share(&pages);
-        Ok(self.insert(Sequence { pages, len: tokens, ..Sequence::default() }))
+        if tokens % self.page_size != 0 && source.step.is_some() {
+            return Err(CoreError::SequenceBusy(parent));
+        }
+        let pages = source.pages[..self.pages_needed(tokens)].to_vec();
+        let last_fence = source.last_fence;
+        self.pool.share(&pages, last_fence);
+        Ok(self.insert(Sequence { pages, len: tokens, last_fence, ..Sequence::default() }))
+    }
+
+    /// Keep page `index` of a sequence after the sequence is gone. It must be full, and pinned at most once: false if
+    /// it already is.
+    pub fn pin(&mut self, seq: SeqId, index: usize) -> Result<bool, CoreError> {
+        let s = self.live(seq)?;
+        let tokens = index.saturating_add(1).saturating_mul(self.page_size);
+        if tokens > s.len {
+            return Err(CoreError::InvalidPrefix { tokens, committed: s.len });
+        }
+        let (page, fence) = (s.pages[index], s.last_fence);
+        let new = self.pins.insert(page);
+        if new {
+            self.pool.share(&[page], fence);
+        }
+        Ok(new)
+    }
+
+    /// Let go of a pinned page. False if it was not pinned.
+    pub fn unpin(&mut self, page: PageId) -> bool {
+        let pinned = self.pins.remove(&page);
+        if pinned {
+            self.pool.release(&[page], 0); // whoever pinned it reported its fence
+        }
+        pinned
+    }
+
+    /// New sequence that starts with these pinned pages, all of them full. None if one is not pinned.
+    pub fn adopt(&mut self, pages: &[PageId]) -> Option<SeqId> {
+        if !pages.iter().all(|p| self.pins.contains(p)) {
+            return None;
+        }
+        let last_fence = pages.iter().map(|&p| self.pool.last_use(p)).max().unwrap_or(0);
+        self.pool.share(pages, last_fence);
+        let len = pages.len() * self.page_size;
+        Some(self.insert(Sequence { pages: pages.to_vec(), len, last_fence, ..Sequence::default() }))
     }
 
     /// Drop a sequence and return the pages it held. If it is in an open step they are released when the step closes,
@@ -192,24 +245,32 @@ impl Core {
             if s.step.is_some() || !seen.insert(seq) {
                 return Err(CoreError::SequenceBusy(seq));
             }
+            let shared_tail = s.pages.last().copied();
+            let shared_tail =
+                shared_tail.filter(|&p| n_new > 0 && s.len % self.page_size != 0 && self.pool.refs(p) > 1);
             // Saturation turns an absurd request into OutOfPages instead of an overflow.
-            missing.push(self.pages_needed(s.len.saturating_add(n_new)) - s.pages.len());
+            let grow = self.pages_needed(s.len.saturating_add(n_new)) - s.pages.len();
+            missing.push((grow.saturating_add(usize::from(shared_tail.is_some())), shared_tail));
         }
-        let total = missing.iter().fold(0usize, |sum, &n| sum.saturating_add(n));
+        let total = missing.iter().fold(0usize, |sum, &(n, _)| sum.saturating_add(n));
         let mut fresh = self.pool.alloc(total)?.into_iter();
 
         let step = self.next_step;
         self.next_step += 1;
-        let mut plan = StepPlan { step, seqs: Vec::with_capacity(work.len()) };
+        let mut plan = StepPlan { step, seqs: Vec::with_capacity(work.len()), copies: Vec::new() };
         let mut reservations = Vec::with_capacity(work.len());
-        for (&(seq, n_new), n_pages) in work.iter().zip(missing) {
+        for (&(seq, n_new), (n_pages, replaces)) in work.iter().zip(missing) {
             let new_pages: Vec<PageId> = fresh.by_ref().take(n_pages).collect();
+            plan.copies.extend(replaces.map(|from| (from, new_pages[0])));
             if let Some(s) = self.seqs.get_mut(&seq) {
                 s.step = Some(step);
-                let pages = [s.pages.as_slice(), &new_pages].concat();
-                plan.seqs.push(PlannedSeq { seq, past_len: s.len, n_new, pages });
+                let kept = &s.pages[..s.pages.len() - usize::from(replaces.is_some())];
+                // A former holder of the tail may still be reading or writing it behind the committed tokens.
+                let tail = kept.last().map_or(0, |&p| self.pool.last_use(p));
+                let pages = [kept, &new_pages].concat();
+                plan.seqs.push(PlannedSeq { seq, past_len: s.len, n_new, pages, after: s.last_fence.max(tail) });
             }
-            reservations.push(Reservation { seq, n_new, new_pages });
+            reservations.push(Reservation { seq, n_new, replaces, new_pages });
         }
         self.steps.insert(step, Step { work: reservations, fence: None });
         Ok(plan)
@@ -274,17 +335,21 @@ impl Core {
 
     fn close(&mut self, step: StepId, commit: bool) {
         let Some(Step { work, fence }) = self.steps.remove(&step) else { return };
-        for Reservation { seq, n_new, new_pages } in work {
+        // Never submitted means never touched by the device: fence 0 has always passed.
+        let fence = fence.unwrap_or(0);
+        for Reservation { seq, n_new, replaces, new_pages } in work {
             if let Some(s) = self.seqs.get_mut(&seq) {
                 s.step = None;
                 if commit {
                     s.len += n_new;
+                    s.pages.truncate(s.pages.len() - usize::from(replaces.is_some()));
                     s.pages.extend(&new_pages);
                 }
             }
-            if !commit {
-                // Never submitted means never touched by the device: fence 0 has always passed.
-                self.pool.release(&new_pages, fence.unwrap_or(0));
+            if commit {
+                self.pool.release(replaces.as_slice(), fence);
+            } else {
+                self.pool.release(&new_pages, fence);
             }
             self.release_if_closing(seq);
         }
@@ -318,13 +383,24 @@ impl Core {
         self.pool.quarantined_count()
     }
 
-    /// Pages held by sequences and open steps.
+    /// Pages held by sequences, open steps and pins.
     pub fn used_pages(&self) -> usize {
         self.total_pages() - self.free_pages() - self.quarantined_pages()
     }
 
     pub fn num_sequences(&self) -> usize {
         self.seqs.values().filter(|s| !s.closing).count()
+    }
+
+    /// Sequences, open steps and pins that hold a page.
+    pub fn holders(&self, page: PageId) -> usize {
+        self.pool.refs(page) as usize
+    }
+
+    /// How often a page has been handed out. Send it to the device with every block table entry: an entry with an older
+    /// number points to a page that now belongs to somebody else.
+    pub fn generation(&self, page: PageId) -> u32 {
+        self.pool.generation(page)
     }
 
     /// Latest fence issued by `submit`.
@@ -352,7 +428,7 @@ impl Core {
         let mut holders = vec![0u32; self.total_pages()];
         let tables = self.seqs.values().map(|s| &s.pages);
         let reserved = self.steps.values().flat_map(|s| s.work.iter().map(|r| &r.new_pages));
-        for &p in tables.chain(reserved).flatten() {
+        for &p in tables.chain(reserved).flatten().chain(&self.pins) {
             holders[p as usize] += 1;
         }
         self.pool.check(&holders)?;
@@ -363,10 +439,6 @@ impl Core {
             }
             if s.pages.iter().collect::<BTreeSet<_>>().len() != s.pages.len() {
                 return Err(format!("sequence {id} lists a page twice"));
-            }
-            // The next token goes into the tail page unless it is full, so a partly filled page must not be shared.
-            if s.len % self.page_size != 0 && s.pages.last().is_some_and(|&p| holders[p as usize] != 1) {
-                return Err(format!("sequence {id} shares a page it can still write"));
             }
             if s.closing && s.step.is_none() {
                 return Err(format!("sequence {id} was freed but not released"));
@@ -379,6 +451,12 @@ impl Core {
             }
         }
         for (id, t) in &self.steps {
+            for r in t.work.iter().filter(|r| r.n_new > 0 && r.replaces.is_none()) {
+                let Some(s) = self.seqs.get(&r.seq) else { continue };
+                if s.len % self.page_size != 0 && s.pages.last().is_some_and(|&p| holders[p as usize] != 1) {
+                    return Err(format!("step {id} writes a page that sequence {} shares", r.seq));
+                }
+            }
             if let Some(r) = t.work.iter().find(|r| self.seqs.get(&r.seq).map(|s| s.step) != Some(Some(*id))) {
                 return Err(format!("step {id} lists sequence {}, which is not in it", r.seq));
             }

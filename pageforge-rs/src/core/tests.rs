@@ -27,7 +27,8 @@ fn a_committed_step_advances_length_and_table() {
     let mut c = core(8);
     let s = c.create_seq();
     let plan = c.reserve(&[(s, 6)]).unwrap();
-    assert_eq!(plan.seqs, [PlannedSeq { seq: s, past_len: 0, n_new: 6, pages: vec![0, 1] }]);
+    assert_eq!(plan.seqs, [PlannedSeq { seq: s, past_len: 0, n_new: 6, pages: vec![0, 1], after: 0 }]);
+    assert_eq!(plan.copies, []);
     assert_eq!((c.seq_len(s), c.pages_for(s)), (Some(0), Some(&[][..])), "nothing visible before commit");
     assert_eq!(pages(&c), (6, 0, 2));
     c.submit(plan.step).unwrap();
@@ -269,19 +270,126 @@ fn a_shared_page_is_reused_only_after_every_holder_is_gone() {
 }
 
 #[test]
-fn only_whole_committed_pages_can_be_shared() {
+fn only_committed_tokens_can_be_shared() {
     let mut c = core(8);
     let s = c.create_seq();
     step(&mut c, &[(s, 10)]);
-    for tokens in [1, 9, 10, 12] {
-        assert_eq!(c.fork_prefix(s, tokens), Err(CoreError::InvalidPrefix { tokens, committed: 10 }));
-    }
+    assert_eq!(c.fork_prefix(s, 11), Err(CoreError::InvalidPrefix { tokens: 11, committed: 10 }));
     let plan = c.reserve(&[(s, 6)]).unwrap();
-    assert!(c.fork_prefix(s, 12).is_err(), "reserved tokens are not committed");
+    assert_eq!(c.fork_prefix(s, 12), Err(CoreError::InvalidPrefix { tokens: 12, committed: 10 }));
+    assert_eq!(c.fork_prefix(s, 10), Err(CoreError::SequenceBusy(s)), "the step is writing that page");
+    assert!(c.fork_prefix(s, 8).is_ok(), "nobody writes full pages");
     c.submit(plan.step).unwrap();
     c.commit(plan.step).unwrap();
-    assert!(c.fork_prefix(s, 16).is_ok());
+    assert!(c.fork_prefix(s, 15).is_ok());
     c.check_invariants().unwrap();
+}
+
+#[test]
+fn a_shared_tail_is_copied_before_it_is_written() {
+    let mut c = core(6);
+    let parent = c.create_seq();
+    let written = step(&mut c, &[(parent, 6)]);
+    let child = c.fork_prefix(parent, 6).unwrap();
+
+    // Reading is free, and so is a page the child does not grow into.
+    let plan = c.reserve(&[(child, 0)]).unwrap();
+    assert_eq!((plan.copies, &plan.seqs[0].pages, plan.seqs[0].after), (vec![], &vec![0, 1], written));
+    c.abort(plan.step).unwrap();
+
+    // Two tokens fit in the tail, the third needs a page of its own. The copy counts as a page too.
+    let plan = c.reserve(&[(child, 3)]).unwrap();
+    assert_eq!((&plan.copies, &plan.seqs[0].pages), (&vec![(1, 2)], &vec![0, 2, 3]));
+    assert_eq!(pages(&c), (2, 0, 4));
+    c.submit(plan.step).unwrap();
+    c.abort(plan.step).unwrap();
+    assert_eq!((c.pages_for(child), pages(&c)), (Some(&[0, 1][..]), (2, 2, 2)), "an abort keeps the shared page");
+
+    let last = step(&mut c, &[(child, 1)]);
+    assert_eq!((c.pages_for(child), c.pages_for(parent)), (Some(&[0, 4][..]), Some(&[0, 1][..])));
+    assert_eq!((c.holders(0), c.holders(1)), (2, 1));
+
+    // The parent is alone with its tail again, but the child's copy may still be reading it.
+    let plan = c.reserve(&[(parent, 1)]).unwrap();
+    assert_eq!((plan.copies, &plan.seqs[0].pages, plan.seqs[0].after), (vec![], &vec![0, 1], last));
+}
+
+#[test]
+fn everyone_who_shares_a_tail_copies_it_and_then_it_is_free() {
+    let mut c = core(5);
+    let a = c.create_seq();
+    step(&mut c, &[(a, 1)]);
+    let b = c.fork_prefix(a, 1).unwrap();
+    assert_eq!(
+        c.reserve(&[(a, 4), (b, 8)]),
+        Err(CoreError::OutOfPages { requested: 5, free: 4, quarantined: 0 }),
+        "two copies and three new pages"
+    );
+    let last = step(&mut c, &[(a, 1), (b, 1)]);
+    assert_eq!((c.pages_for(a), c.pages_for(b)), (Some(&[1][..]), Some(&[2][..])));
+    assert_eq!(pages(&c), (2, 1, 2));
+    c.retire(last).unwrap();
+    assert_eq!(pages(&c), (3, 0, 2));
+}
+
+#[test]
+fn a_page_taken_over_from_a_former_holder_waits_for_it() {
+    let mut c = core(4);
+    let parent = c.create_seq();
+    step(&mut c, &[(parent, 2)]);
+    let child = c.fork_prefix(parent, 1).unwrap();
+    let last = {
+        let plan = c.reserve(&[(parent, 0)]).unwrap(); // reads its second token
+        let fence = c.submit(plan.step).unwrap();
+        c.commit(plan.step).unwrap();
+        fence
+    };
+    c.free_seq(parent).unwrap();
+    // The child now overwrites that token in place.
+    let plan = c.reserve(&[(child, 1)]).unwrap();
+    assert_eq!((plan.copies, &plan.seqs[0].pages, plan.seqs[0].after), (vec![], &vec![0], last));
+}
+
+#[test]
+fn pinned_pages_outlive_their_sequence_and_can_be_adopted() {
+    let mut c = core(4);
+    let s = c.create_seq();
+    let written = step(&mut c, &[(s, 9)]);
+    assert_eq!(c.pin(s, 2), Err(CoreError::InvalidPrefix { tokens: 12, committed: 9 }), "not full");
+    assert_eq!(c.pin(s, usize::MAX).unwrap_err(), CoreError::InvalidPrefix { tokens: usize::MAX, committed: 9 });
+    assert_eq!(c.pin(9, 0), Err(CoreError::UnknownSequence(9)));
+    assert_eq!((c.pin(s, 0), c.pin(s, 1), c.pin(s, 1)), (Ok(true), Ok(true), Ok(false)));
+    assert_eq!(c.holders(1), 2);
+    c.free_seq(s).unwrap();
+    assert_eq!(pages(&c), (1, 1, 2));
+
+    assert_eq!(c.adopt(&[0, 2]), None);
+    let heir = c.adopt(&[0, 1]).unwrap();
+    assert_eq!((c.seq_len(heir), c.pages_for(heir), c.holders(1)), (Some(8), Some(&[0, 1][..]), 2));
+    let plan = c.reserve(&[(heir, 1)]).unwrap();
+    assert_eq!((plan.seqs[0].after, plan.copies), (written, vec![]));
+    c.abort(plan.step).unwrap();
+
+    assert!(c.unpin(0) && !c.unpin(0));
+    c.free_seq(heir).unwrap();
+    assert_eq!(pages(&c), (1, 2, 1));
+    assert!(c.unpin(1));
+    c.retire(written).unwrap();
+    assert_eq!(pages(&c), (4, 0, 0));
+}
+
+#[test]
+fn table_entries_of_a_former_owner_carry_an_old_generation() {
+    let mut c = core(1);
+    let a = c.create_seq();
+    step(&mut c, &[(a, 1)]);
+    let old = c.generation(0);
+    let last = c.issued_fence();
+    c.free_seq(a).unwrap();
+    c.retire(last).unwrap();
+    let b = c.create_seq();
+    step(&mut c, &[(b, 1)]);
+    assert_eq!((c.pages_for(b), old, c.generation(0)), (Some(&[0][..]), 1, 2));
 }
 
 // -- reporting -------------------------------------------------------------------------------------------------------
@@ -296,7 +404,7 @@ fn errors_name_what_went_wrong() {
         (CoreError::NotSubmitted(7), "step 7 was not submitted"),
         (CoreError::AlreadySubmitted(7), "step 7 was already submitted"),
         (CoreError::UnknownFence(7), "fence 7"),
-        (CoreError::InvalidPrefix { tokens: 3, committed: 9 }, "3 tokens: need whole pages within the 9"),
+        (CoreError::InvalidPrefix { tokens: 3, committed: 9 }, "3 tokens: only 9 are"),
         (CoreError::InvalidConfig("why"), "why"),
     ];
     for (error, text) in cases {
@@ -308,25 +416,26 @@ fn errors_name_what_went_wrong() {
 #[test]
 fn check_invariants_catches_each_kind_of_corruption() {
     type Corrupt = fn(&mut Core);
-    let cases: [(&str, Corrupt); 9] = [
+    let cases: [(&str, Corrupt); 10] = [
         ("has refcount", |c| c.seqs.get_mut(&0).unwrap().pages[0] = 7),
         ("pages for 9 tokens", |c| c.seqs.get_mut(&0).unwrap().len = 9),
         ("lists a page twice", |c| {
-            c.pool.share(&[0]);
+            c.pool.share(&[0], 0);
             c.pool.release(&[1], 0);
             c.seqs.get_mut(&0).unwrap().pages[1] = 0;
         }),
-        ("can still write", |c| {
-            let pages = c.seqs[&0].pages.clone();
-            c.pool.share(&pages);
-            c.insert(Sequence { pages, len: 8, ..Sequence::default() });
+        ("writes a page that sequence 0 shares", |c| {
+            c.reserve(&[(0, 1)]).unwrap();
+            c.pool.share(&[1], 0);
+            c.insert(Sequence { pages: vec![1], len: 1, ..Sequence::default() });
         }),
+        ("has refcount", |c| assert!(c.pins.insert(0))),
         ("not released", |c| c.seqs.get_mut(&0).unwrap().closing = true),
         ("appears 0 times", |c| c.seqs.get_mut(&0).unwrap().step = Some(99)),
         ("appears 0 times", |c| c.seqs.get_mut(&0).unwrap().step = c.seqs[&1].step),
         ("not in it", |c| c.seqs.get_mut(&1).unwrap().step = None),
         ("not in it", |c| {
-            let gone = Reservation { seq: 55, n_new: 0, new_pages: vec![] };
+            let gone = Reservation { seq: 55, n_new: 1, replaces: None, new_pages: vec![] };
             c.steps.values_mut().next().unwrap().work.push(gone);
         }),
     ];

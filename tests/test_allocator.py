@@ -57,14 +57,18 @@ def test_freed_pages_wait_for_their_fence():
     assert (pf.free_pages(), pf.quarantined_pages()) == (2, 0)
 
 
-def test_fork_shares_whole_pages():
+def test_fork_shares_pages_and_copies_a_tail_before_writing_it():
     pf = PageForge(8, 4)
     parent = pf.create_seq()
     _append(pf, parent, 9)
     child = pf.fork_prefix(parent, 8)
     assert pf.pages_for(child) == [0, 1] and pf.used_pages() == 3
-    with pytest.raises(ValueError, match="whole pages"):
-        pf.fork_prefix(parent, 9)
+    assert pf.reserve([(child, 1)]).copies == []
+    sample = pf.fork_prefix(parent, 9)
+    plan = pf.reserve([(sample, 1)])
+    assert plan.copies == [(2, 4)] and plan.seqs[0][3] == [0, 1, 4]
+    with pytest.raises(ValueError, match="only 9 are committed"):
+        pf.fork_prefix(parent, 10)
 
 
 def test_errors_map_to_python_exceptions():

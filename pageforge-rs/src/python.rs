@@ -34,6 +34,12 @@ impl PyStepPlan {
     fn seqs(&self) -> Vec<(SeqId, usize, usize, Vec<PageId>)> {
         self.0.seqs.iter().map(|s| (s.seq, s.past_len, s.n_new, s.pages.clone())).collect()
     }
+
+    /// Pages to copy, `(from, to)`, before the step does anything else.
+    #[getter]
+    fn copies(&self) -> Vec<(PageId, PageId)> {
+        self.0.copies.clone()
+    }
 }
 
 /// Pages, sequences and steps for one KV-cache pool.
@@ -55,7 +61,8 @@ impl PyPageForge {
         self.0.create_seq()
     }
 
-    /// New sequence sharing `parent`'s first `n_tokens` committed tokens, which must be whole pages.
+    /// New sequence sharing `parent`'s first `n_tokens` committed tokens. If that ends inside a page, the plan of the
+    /// next step that writes it lists the page in `copies`.
     fn fork_prefix(&mut self, parent: SeqId, n_tokens: usize) -> PyResult<SeqId> {
         self.0.fork_prefix(parent, n_tokens).map_err(to_py)
     }
