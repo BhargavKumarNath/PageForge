@@ -61,6 +61,17 @@ class _Prefill:
     start: int
 
 
+def capture(body, pool=None) -> torch.cuda.CUDAGraph:
+    """Record the GPU work of ``body``. If that fails, torch is back on the stream it was on, which it does not do."""
+    graph, stream = torch.cuda.CUDAGraph(), torch.cuda.current_stream()
+    try:
+        with torch.cuda.graph(graph, pool=pool):
+            body()
+    finally:
+        torch.cuda.set_stream(stream)
+    return graph
+
+
 _engine: Engine | None = None  # the one whose step is running
 
 
@@ -285,9 +296,7 @@ class Engine:
         graph = self._graphs.get((size, sampled))
         if graph is None:
             self._decode_body(size, sampled)  # compiles kernels and fills caches outside the capture
-            graph = self._graphs[size, sampled] = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=self._graph_memory):
-                self._decode_body(size, sampled)
+            graph = self._graphs[size, sampled] = capture(lambda: self._decode_body(size, sampled), self._graph_memory)
         graph.replay()
         self.backend.work["replays"] += 1
 

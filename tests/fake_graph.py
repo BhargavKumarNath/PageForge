@@ -12,6 +12,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode, _disable_current_modes
 
 recording: list[list] = []  # tapes of the captures that are open
+_current = {"stream": "torch default"}
 
 
 class _Recorder(TorchDispatchMode):
@@ -49,12 +50,16 @@ class Graph:
 
 @contextlib.contextmanager
 def graph(g, pool=None):
+    before, _current["stream"] = _current["stream"], "capture"
     recording.append(g.tape)
     try:
         with _Recorder(g.tape):
             yield
+    except Exception as e:  # torch then fails again in capture_end, and leaves its capture stream current
+        raise RuntimeError("operation failed due to a previous error during capture") from e
     finally:
         recording.pop()
+    _current["stream"] = before
 
 
 def launch(run) -> None:
@@ -66,11 +71,12 @@ def launch(run) -> None:
 
 
 def install(monkeypatch) -> None:
+    monkeypatch.setitem(_current, "stream", "torch default")
     for name, value in {
         "CUDAGraph": Graph,
         "graph": graph,
         "graph_pool_handle": lambda: None,
-        "current_stream": lambda: None,
-        "set_stream": lambda _: None,
+        "current_stream": lambda *_: _current["stream"],
+        "set_stream": lambda stream: _current.update(stream=stream),
     }.items():
         monkeypatch.setattr(torch.cuda, name, value)

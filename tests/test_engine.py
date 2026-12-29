@@ -16,7 +16,8 @@ pytest.importorskip("_pageforge")
 
 from pageforge.backend import HostBackend  # noqa: E402
 from pageforge.engine import GREEDY, MAX_TOP_K, Engine, Sampling  # noqa: E402
-from tests import fake_graph  # noqa: E402
+from tests import fake_cupy, fake_graph  # noqa: E402
+from tests.fake_cupy import CudaBackendOnCpu  # noqa: E402
 from tests.test_cache_cpu import MODELS, N_LAYERS  # noqa: E402
 
 pytestmark = pytest.mark.cxx
@@ -96,20 +97,16 @@ def test_logits_match_a_full_precision_run(name):
     _drain(engine)
 
 
-class CapturedBackend(HostBackend):
-    def _launch(self, *args):
-        fake_graph.launch(lambda: super(CapturedBackend, self)._launch(*args))
-
-
 @pytest.mark.parametrize("name", MODELS)
 def test_a_captured_decode_step_replays_for_other_requests(monkeypatch, name):
     """Lengths, tables, tokens and sampling all change between replays. Whatever was not read from a buffer is stale."""
     fake_graph.install(monkeypatch)
+    fake_cupy.install(monkeypatch)
     prompts = _prompts(1, 5, 16, 17, 40, 33, 50, 8)
     hot = Sampling(temperature=3.0, seed=1)
     outputs = []
     for graphs in (False, True):
-        engine = _engine(name, 60, backend=CapturedBackend, graphs=graphs)
+        engine = _engine(name, 60, backend=CudaBackendOnCpu, graphs=graphs)
         ids = [engine.add(p, 12 + i, sampling=hot if i % 3 == 0 else GREEDY) for i, p in enumerate(prompts)]
         done = {}
         while len(done) < len(ids):
@@ -119,6 +116,33 @@ def test_a_captured_decode_step_replays_for_other_requests(monkeypatch, name):
         _drain(engine)
     assert outputs[0] == outputs[1]
     assert engine.backend.work["replays"] > 20 and 2 <= len(engine._graphs) <= 6
+
+
+def test_a_capture_that_fails_leaves_no_trace(monkeypatch):
+    """GPU session 2: torch stayed on the capture stream, and the engine kept the broken graph."""
+    fake_graph.install(monkeypatch)
+    fake_cupy.install(monkeypatch)
+    prompts = _prompts(5, 25, 38)
+    want = [c.tokens for c in _engine().generate(prompts, 10)]
+    engine = _engine(backend=CudaBackendOnCpu, graphs=True)
+    real, failures = engine._attend, []
+
+    def attend(*args):
+        if fake_graph.recording and len(failures) < 3:
+            failures.append(1)
+            raise RuntimeError("something CUDA cannot capture")
+        return real(*args)
+
+    monkeypatch.setattr(engine, "_attend", attend)
+    ids, done, errors = [engine.add(p, 10) for p in prompts], {}, 0
+    while len(done) < 3:
+        try:
+            done |= {c.request: c.tokens for c in engine.step()}
+        except RuntimeError:
+            errors += 1
+            assert torch.cuda.current_stream() == "torch default" and not engine._graphs
+    assert errors == 3 and [done[i] for i in ids] == want and engine._graphs
+    _drain(engine)
 
 
 def test_a_decode_step_reads_pages_in_place():

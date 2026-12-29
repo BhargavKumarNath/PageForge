@@ -26,7 +26,7 @@ import gpu_session_1 as s1  # noqa: E402
 
 from pageforge.backend import Backend, CudaBackend, Geometry  # noqa: E402
 from pageforge.cache import PagedKVCache  # noqa: E402
-from pageforge.engine import Engine  # noqa: E402
+from pageforge.engine import Engine, capture  # noqa: E402
 
 GPT2, TINYLLAMA, QWEN3 = s1.GPT2, s1.TINYLLAMA, s1.QWEN3
 BANDWIDTH = 225e9  # bytes per second, a device-to-device copy measured on this laptop in November
@@ -145,13 +145,11 @@ class AttentionBench:
         return worst
 
 
-def capture(work) -> tuple[torch.cuda.CUDAGraph, list]:
+def captured(work) -> tuple[torch.cuda.CUDAGraph, list]:
     work()  # compiles what is not compiled yet
     s1.synchronize()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        kept = work()
-    return graph, kept
+    kept: list = []
+    return capture(lambda: kept.extend(work())), kept
 
 
 def section_attention(rounds=20, passes=10, geometries=None, cases=None) -> dict:
@@ -162,7 +160,7 @@ def section_attention(rounds=20, passes=10, geometries=None, cases=None) -> dict
             bench = AttentionBench(*geometry, batch, tokens)
             names = [*OURS, "flash"]
 
-            graphs = {name: capture(functools.partial(bench.steps, name, passes)) for name in names}
+            graphs = {name: captured(functools.partial(bench.steps, name, passes)) for name in names}
             raw: dict[str, list[float]] = {name: [] for name in names}
             for i in range(rounds + 1):
                 for name in s1.rotated(names, i):

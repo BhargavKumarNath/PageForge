@@ -15,8 +15,8 @@ import torch
 
 pytest.importorskip("_pageforge")
 
-from tests import cpu_kernels, fake_graph  # noqa: E402
-from tests.test_engine import CapturedBackend  # noqa: E402
+from tests import cpu_kernels, fake_cupy, fake_graph  # noqa: E402
+from tests.fake_cupy import CudaBackendOnCpu  # noqa: E402
 from tests.test_gpu_session_1 import HostEvent, _tiny_model  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
@@ -53,6 +53,7 @@ class FakeFlash(flash.FlashDecode):
 def on_cpu(monkeypatch):
     cpu_kernels.install(monkeypatch)
     fake_graph.install(monkeypatch)
+    fake_cupy.install(monkeypatch)
     for name, value in {
         "DEVICE": "cpu",
         "make_event": HostEvent,
@@ -62,7 +63,7 @@ def on_cpu(monkeypatch):
         "load": _tiny_model,
     }.items():
         monkeypatch.setattr(s1, name, value)
-    monkeypatch.setattr(session, "BACKEND", CapturedBackend)
+    monkeypatch.setattr(session, "BACKEND", CudaBackendOnCpu)
     monkeypatch.setattr(flash, "FlashDecode", FakeFlash)
     monkeypatch.setattr(FakeFlash, "wrong", 0.0)
 
@@ -179,7 +180,7 @@ def test_pressure_section(monkeypatch):
 
     monkeypatch.setattr(session.Hashed, "_choose", flip)
     monkeypatch.setattr(
-        session, "make_engine", lambda c, m, p, **o: c(m, p, backend=CapturedBackend, graphs=False, **o)
+        session, "make_engine", lambda c, m, p, **o: c(m, p, backend=CudaBackendOnCpu, graphs=False, **o)
     )
     assert session.section_pressure(**sizes)["gates"] == {"G": "failed"}
 

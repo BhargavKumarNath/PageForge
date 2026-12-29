@@ -217,11 +217,11 @@ class CudaBackend(Backend):
         torch.cuda.synchronize(self.device)
 
     def _launch(self, name: str, blocks: int, args: list) -> None:
-        from pageforge.kernels.kv_cache import _as_cupy
-
+        # Tensors go in as plain addresses. DLPack would make CuPy's own stream wait for torch's, and CUDA forbids that
+        # while torch's stream is being captured. The caller holds the tensors until the launch is queued.
         cp = self._cp
         kinds = {int: cp.int32, float: cp.float32}
-        raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]
+        raw = [cp.uint64(a.data_ptr()) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]
         with cp.cuda.Device(self.pool.device.index), cp.cuda.Stream.from_external(torch.cuda.current_stream()):
             self._kernel[name]((blocks,), (128,), raw)
         self.work["launches"] += 1
