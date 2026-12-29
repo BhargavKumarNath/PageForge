@@ -87,12 +87,17 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 - **Design:** one thread block per (sequence, KV head), serving all query heads in its group. Table, lengths and offsets live in fixed device buffers and receive small deltas. Prefill keeps PyTorch SDPA on a bounded scratch buffer: it is compute-bound and already well served.
 - **Success:** within 10% of `flash_attn_with_kvcache` on the same pages. Zero gather and `cat` in decode.
 - **Cost:** medium-high, about 700 lines. **If it misses, adopt FlashAttention's kernel** and keep ours as the reference oracle.
+- **Status (Phase 2):** built, confirmed on the CPU only (`kernels/paged.cu`, `backend.py`). Decisions and corrections:
+  - **"On the same pages" is not possible.** FlashAttention only accepts page sizes divisible by 256 (`flash_api.cpp`, version 2.8.3.post2) [source]. Ours are 16. So the gate compares our kernel on 16-token pages with FlashAttention's on 256-token pages holding the same tokens, which favours FlashAttention. The fallback has a price: 256-token pages waste far more memory (already 10% at 64 tokens, measured in Phase 4 of version 0.2).
+  - **Softmax in chunks of 512 tokens** with a running maximum. Session 1's kernel kept every score in shared memory, which does not fit TinyLlama's 8 query heads per KV head past 1,500 tokens. Shared memory is now constant: 7 to 27 KB.
+  - **The decode kernel also stores the new token,** so a layer is one launch, not two.
 
 ### C. CPU-golden numerics (N2)
 - **Problem:** a custom kernel ends exact parity with `DynamicCache`, and the cloud has no GPU.
 - **Design:** kernel bodies compile under both NVRTC and a host C++ compiler. Fp32 accumulation, explicit FMA, a shared polynomial `exp`, reduction in logical token order.
 - **Success:** identical output hashes on CPU and 4070, and across page placement, batch mix, sharing and swap.
 - **Cost:** medium. **Risk:** the fixed order may cost speed. Accept up to 5%, otherwise make it a verification mode.
+- **Status (Phase 2):** 32 golden hashes (4 model shapes, 4 kinds of input, fp32 and 16-bit output) are in `kernels/golden.json`. g++ and clang++ agree on all of them. They hold across page placement, page size, batch mix, sharing and swap. NVRTC's PTX for sm_89 uses only correctly rounded operations with explicit rounding, which a test checks. **Unconfirmed on the GPU:** that the 4070 gives the same hashes, and what the contract costs.
 
 ### D. Continuous batching with CUDA graphs (established)
 - **Problem:** weakness 1, plus host launch cost.
@@ -111,6 +116,7 @@ requests -> Scheduler -> StepPlan (immutable) -> Backend -> commit / abort
 - **Design:** table entries carry a 32-bit generation. The kernel compares it with the page's current one. A mismatch returns NaN and sets a fault word that is read back with the sampled token, so the request fails instead of answering wrongly.
 - **Limits:** it does not catch wrong prefix matches (E's token check does) or corrupted KV values.
 - **Success:** 100% of injected stale-mapping faults caught, at most 1% step-time cost. **Cost:** low once B exists.
+- **Status (Phase 2):** 275 of 275 injected faults caught on the CPU (5 kinds, every table entry of three sequences), and other rows keep their bits. A stale tail entry is also never *written* through, which the design had not mentioned: without that check, the step that detects the fault would already have corrupted the page's new owner. Modelled extra reads: 12 bytes per 8 KB page and KV head, 0.15%. **Unconfirmed on the GPU:** the step-time cost.
 
 ### G. Swap or recompute by measured cost (established)
 - **Problem:** pool exhaustion currently just raises.
@@ -127,7 +133,7 @@ Work does not stop at a GPU session unless the next step depends on its result. 
   - **GPU session 1 (done, 2026-12-29):** [results](../benchmarks/GPU_SESSION_1_PROTOCOL.md#results). Slabs win. CuPy kernels replay inside `torch.cuda.graph`. The TinyLlama gap is open by the protocol's rule, but a defect behind it was found and fixed. The gap does not grow from 1k to 4k tokens.
 - **Phase 1. Core and simulator (60-90 min, CPU only).** A, plus the Sim backend. *Accept:* A's criteria; mutation testing leaves no unexplained survivor in the allocator.
 - **Phase 2. Kernels (60-90 min, CPU; needs session 1's layout result).** B, C and F on the Host backend. NVRTC compiles for sm_89 in CI, which needs no GPU [11]. *Accept:* sanitizer-clean, error bounds met, golden hashes stored.
-  - **GPU session 2:** hash equality, then the FlashAttention comparison. Decides B.
+  - **Done on the CPU.** The GPU confirmation is part of the next combined GPU session: hash equality first, then the FlashAttention comparison. Decides B.
 - **Phase 3. Engine (60-90 min; needs 1 and 2).** D, plus sharing and copy-on-write from E. *Accept:* simulated traces pass, with the real scheduler and prefix index in place of the simulator's stand-ins.
   - **GPU session 3:** efficiency target and external baselines.
 - **Phase 4. Pressure (30-45 min; needs 3).** G. *Accept:* the oversubscription criterion.
