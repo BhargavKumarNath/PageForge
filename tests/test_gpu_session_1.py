@@ -28,8 +28,6 @@ import gpu_session_1 as session  # noqa: E402
 TINY = {"layers": 2, "heads": 2, "group": 2, "dim": 32, "page_size": 4, "pages": 24}
 CASES = ((8, 8), (8, 11), (1, 40))
 
-needs_cxx = pytest.mark.skipif(host_kernels.CXX is None, reason="not run: no host C++ compiler")
-
 
 class HostEvent:
     def record(self):
@@ -111,7 +109,7 @@ def test_contexts_section():
     assert all(out[session.QWEN3][c]["bit_identical"] for c in ("1024", "4096"))
 
 
-@needs_cxx
+@pytest.mark.cxx
 def test_layout_kernels_match_fp64_attention_and_each_other():
     out = session.section_layouts(rounds=2, reps=1, geometry=TINY, cases=CASES)
     assert out["outputs_valid"], out["outputs"]
@@ -119,7 +117,7 @@ def test_layout_kernels_match_fp64_attention_and_each_other():
     assert len(out["raw_ms"]["slab"]["8x8"]) == 2
 
 
-@needs_cxx
+@pytest.mark.cxx
 def test_layout_section_voids_the_decision_when_outputs_differ(monkeypatch):
     real = session.LayoutBench.read
 
@@ -133,7 +131,7 @@ def test_layout_section_voids_the_decision_when_outputs_differ(monkeypatch):
     assert not out["outputs_valid"] and out["decision"].startswith("void")
 
 
-@needs_cxx
+@pytest.mark.cxx
 @pytest.mark.parametrize("slab", [False, True])
 def test_append_kernel_writes_the_last_token_only(slab):
     bench = session.LayoutBench(slab, TINY)

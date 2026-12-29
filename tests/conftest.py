@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ def _missing_gpu() -> str:
 
 
 NO_GPU = _missing_gpu()
+NO_CXX = "" if shutil.which("g++") or shutil.which("clang++") else "no g++ or clang++ to build the kernels with"
 _status: dict[str, dict] = {}
 
 
@@ -34,6 +36,8 @@ def pytest_collection_modifyitems(items):
         _status[item.nodeid] = {"status": "not_run", "gpu": needs_gpu}
         if needs_gpu and NO_GPU:
             item.add_marker(pytest.mark.skip(reason=f"GPU test not run: {NO_GPU}"))
+        elif "cxx" in item.keywords and NO_CXX:
+            item.add_marker(pytest.mark.skip(reason=f"not run: {NO_CXX}"))
 
 
 def pytest_deselected(items):

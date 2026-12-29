@@ -82,6 +82,7 @@ def test_verdicts():
     ]
 
 
+@pytest.mark.cxx
 def test_attention_section(monkeypatch):
     sizes = {"rounds": 3, "passes": 2, "geometries": {"tiny": (2, 2, 64)}, "cases": {(3, 512): True, (1, 256): False}}
     out = session.section_attention(**sizes)
@@ -102,6 +103,7 @@ def test_gap_section():
     assert out[s1.GPT2]["valid"] and len(out[s1.TINYLLAMA]["raw"]["paged"]) == 2
 
 
+@pytest.mark.cxx
 def test_engine_section(monkeypatch):
     monkeypatch.setattr(session, "kernel_ms", lambda run, name: len(run()) * 0.001)
     out = session.section_engine(rounds=2, steps=8, batches=(1, 4), mean_tokens=64, prefix=64, own=40)
@@ -121,6 +123,7 @@ def test_weights_that_a_step_reads():
     assert session.weight_bytes(untied) == 2 * (sum(p.numel() for p in untied.parameters()) - 97 * 32)
 
 
+@pytest.mark.cxx
 def test_traffic_section(monkeypatch):
     from transformers.generation.continuous_batching import cache, continuous_api, requests
 
@@ -136,6 +139,7 @@ def test_traffic_section(monkeypatch):
         assert set(out[name]["runs"]) == {"pageforge", "transformers_256", "transformers_32"}
 
 
+@pytest.mark.cxx
 def test_pressure_section(monkeypatch):
     sizes = {"trials": 1, "requests": 8, "slots": 4, "scale": 4}
     out = session.section_pressure(**sizes)

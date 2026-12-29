@@ -19,6 +19,8 @@ from pageforge.engine import GREEDY, MAX_TOP_K, Engine, Sampling  # noqa: E402
 from tests import fake_graph  # noqa: E402
 from tests.test_cache_cpu import MODELS, N_LAYERS  # noqa: E402
 
+pytestmark = pytest.mark.cxx
+
 VOCAB = 97
 
 

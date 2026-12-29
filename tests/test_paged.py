@@ -23,7 +23,7 @@ from pageforge.verify import CASES, LENGTHS, MODELS, Case, digest, run_case
 from tests import nvrtc
 
 SANITIZED = "PAGEFORGE_HOST_CXXFLAGS" in os.environ
-pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="not run: no g++ to build the kernels with")
+pytestmark = pytest.mark.cxx
 case_ids = pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
 PLAIN = [Case(m, "plain") for m in MODELS]
 plain_ids = pytest.mark.parametrize("case", PLAIN, ids=lambda c: c.model)
