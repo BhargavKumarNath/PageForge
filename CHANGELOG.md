@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-30)
 
 PageForge 2.0. How it works: [architecture](docs/ARCHITECTURE.md). Why: [design decisions](docs/DESIGN_DECISIONS.md).
 
