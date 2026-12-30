@@ -1,363 +1,394 @@
 /**
- * PageForge dashboard data.
+ * Everything the page says in numbers.
  *
- * Measured values are imported from ./measured/*.json, which
- * benchmarks/run_benchmarks.py, benchmarks/record_tests.py and
- * benchmarks/profile_decode.py write on every run. Nothing measured is typed
- * in by hand here. The step-by-step curves (VRAM, concurrency, lifecycle) are
- * page arithmetic: the exact number of pages the allocator hands out for a
- * given sequence length. Their step-50 points are checked against the
- * measured run.
- *
- * Model: GPT-2 124M  |  fp16  |  Pool: 512 pages x 16 tokens, 12 layers x 12 heads x 64
+ * Measured values come from ./measured/*.json, which only the scripts in benchmarks/ write (see README.md). Nothing
+ * measured is typed in here. Values that are calculated instead say so where they are shown.
  */
 
-import results from "./measured/results.json";
-import tests from "./measured/tests.json";
 import profile from "./measured/profile.json";
+import results from "./measured/results.json";
+import sessions from "./measured/sessions.json";
+import tests from "./measured/tests.json";
 
-const round = (x: number, d = 1) => Number(x.toFixed(d));
+export const REPO = "https://github.com/BhargavKumarNath/PageForge";
+export const PAPER = "https://arxiv.org/abs/2309.06180";
 
-// ---------------------------------------------------------------------------
-// Physical constants
-// ---------------------------------------------------------------------------
+const fixed = (x: number, digits = 1) => Number(x.toFixed(digits)).toLocaleString("en-US");
+const whole = (x: number) => Math.round(x).toLocaleString("en-US");
+const span = (xs: number[]) => `${Math.min(...xs).toFixed(2)} to ${Math.max(...xs).toFixed(2)}`;
+const day = (iso: string) =>
+  new Date(`${iso.slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-GB", {
+    day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
+  });
 
-export const POOL_PAGES  = 512;
-export const PAGE_SIZE   = 16;  // tokens per page
-export const N_LAYERS    = 12;
-export const N_HEADS     = 12;
-export const D_HEAD      = 64;
-export const MAX_SEQ_LEN = 512; // static pre-alloc budget per sequence
-export const PROMPT_TOKENS = 9; // "The quick brown fox jumps over the lazy dog" in GPT-2 tokens
+const { mixed_lengths: mixed, cache, traffic, packing, pressure, gates, launch } = sessions;
+const { memory, capacity, latency, parity, env } = results;
+const TINYLLAMA = "TinyLlama/TinyLlama-1.1B-Chat-v1.0";
+const batches = sessions.kernel.filter(k => k.decides);
+const single = sessions.kernel.filter(k => !k.decides);
+const qwen32 = sessions.steps.find(s => s.batch === 32 && s.model.startsWith("Qwen"))!;
+const overhead = (c: { gap_ms: number; dynamic_ms: number }) => `${Math.round((c.gap_ms / c.dynamic_ms) * 100)}%`;
 
-/** Bytes per page: fp16 K+V, all layers stacked in combined pool tensor */
-const BYTES_PER_PAGE = PAGE_SIZE * N_LAYERS * N_HEADS * D_HEAD * 2 * 2;
-const MB_PER_PAGE    = BYTES_PER_PAGE / 1e6; // 0.5898 MB
-
-function pagedMB(seqLen: number, nSeqs: number): number {
-  return Math.ceil(seqLen / PAGE_SIZE) * nSeqs * MB_PER_PAGE;
-}
-
-function naiveMB(nSeqs: number): number {
-  return Math.ceil(MAX_SEQ_LEN / PAGE_SIZE) * nSeqs * MB_PER_PAGE;
-}
-
-// ---------------------------------------------------------------------------
-// VRAM efficiency series  (32 concurrent seqs, steps 0–200)
-// Page arithmetic. Step 50 matches the measured run (results.memory).
-// ---------------------------------------------------------------------------
-
-export interface VRAMPoint {
-  step:       number;
-  tokens:     number;
-  pagedMB:    number;
-  naiveMB:    number;
-  efficiency: number; // naive / paged (higher = PageForge more efficient)
-}
-
-const BENCH_SEQS = 32;
-const NAIVE_MB   = naiveMB(BENCH_SEQS); // 604.0 MB
-
-export const vramSeries: VRAMPoint[] = [
-  0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 175, 200,
-].map(step => {
-  const tokens = PROMPT_TOKENS + step;
-  const paged  = pagedMB(tokens, BENCH_SEQS);
-  return {
-    step,
-    tokens,
-    pagedMB:    parseFloat(paged.toFixed(1)),
-    naiveMB:    NAIVE_MB,
-    efficiency: parseFloat((NAIVE_MB / paged).toFixed(2)),
-  };
-});
-
-// ---------------------------------------------------------------------------
-// Concurrency multiplier  (512-page pool, steps 5–500)
-// Page arithmetic: floor(pool pages / pages per sequence). Step 50 (128 seqs) matches
-// the measured capacity run, which admitted sequences until the allocator ran out.
-// ---------------------------------------------------------------------------
-
-export interface ConcurrencyPoint {
-  step:       number;
-  paged:      number; // max concurrent seqs in pool
-  naive:      number; // 16 for a 512-page pool with max=512 pre-alloc (15 measured, see capacity)
-  multiplier: number;
-}
-
-export const NAIVE_CAP = Math.floor(POOL_PAGES / Math.ceil(MAX_SEQ_LEN / PAGE_SIZE)); // 16
-
-export const concurrencySeries: ConcurrencyPoint[] = [
-  5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500,
-].map(step => {
-  const tokens = PROMPT_TOKENS + step;
-  const paged  = Math.floor(POOL_PAGES / Math.ceil(tokens / PAGE_SIZE));
-  return { step, paged, naive: NAIVE_CAP, multiplier: parseFloat((paged / NAIVE_CAP).toFixed(1)) };
-});
-
-// ---------------------------------------------------------------------------
-// Latency comparison  (measured: results.latency)
-// ---------------------------------------------------------------------------
-
-export interface LatencyMeasurement {
-  name:   string;
-  p50:    number;  // ms
-  p99:    number;  // ms
-  color:  string;
-}
-
-const lat = results.latency;
-
-export const latencyData: LatencyMeasurement[] = [
-  { name: "HF DynamicCache", p50: round(lat.dynamic_cache_ms.p50, 2), p99: round(lat.dynamic_cache_ms.p99, 2), color: "#94a3b8" },
-  { name: "PageForge Paged", p50: round(lat.paged_ms.p50, 2),         p99: round(lat.paged_ms.p99, 2),         color: "#34d399" },
-];
-
-const gpuMsPaged   = round(profile.paged.gpu_ms_per_step, 2);
-const gpuMsDynamic = round(profile.dynamic_cache.gpu_ms_per_step, 2);
-
-export const latencyMeta = {
-  setup:          lat.setup,
-  overheadP50Pct: Math.round(lat.p50_overhead_pct),
-  overheadP99Pct: Math.round(lat.p99_overhead_pct),
-  bottleneck:
-    `Host-side, not GPU: GPU busy time per step is ${gpuMsPaged} ms paged vs ${gpuMsDynamic} ms for DynamicCache, ` +
-    `while the paged update path spends ${round(profile.paged.cache_update_host_ms, 1)} ms of CPU per step launching ` +
-    `2 gathers and 24 scatters through CuPy.`,
-  nextStep: "Cache CuPy views and fuse the 24 per-layer scatters into one launch, then capture the step in a CUDA Graph",
+export const about = {
+  version: sessions.version,
+  gpu: env.gpu.replace("NVIDIA GeForce ", ""),
+  engineDay: day(sessions.measured_on),
+  cacheDay: day(results.measured_at),
+  testDay: day(tests.measured_at),
+  driver: sessions.driver,
+  ratio: fixed(mixed.ratio),
+  requests: fixed(mixed.sequences),
+  staticRequests: mixed.static,
+  shortest: mixed.tokens[0],
+  longest: mixed.tokens[1],
+  budgetMB: Math.round(capacity.kv_budget_mb),
+  toFlash: span(batches.map(k => k.to_flash)),
 };
 
 // ---------------------------------------------------------------------------
-// Pool lifecycle  (8 seqs × 30 steps × 2 consecutive batches, 512-page pool)
-// Page arithmetic, as `pageforge bench multi --seqs 8 --steps 30` runs it on the allocator.
-//
-// Batch 1 (steps 0–29): pool fills as sequences grow.
-// Reset (step 30):       free_seq() called for all 8 seqs → pool returns to 0.
-// Batch 2 (steps 31–60): drawn from the recovered pool (FIFO, so pages 24+), identical utilisation curve.
+// Calculator: sizes of the models' key and value vectors, from their configs
 // ---------------------------------------------------------------------------
 
-export interface LifecyclePoint {
-  step:   number;
-  util:   number;        // full series (tooltip source)
-  util1:  number | null; // batch 1 + reset (steps 0–30) — rendered emerald
-  util2:  number | null; // reset + batch 2 (steps 30–60) — rendered sky
-  vramMB: number;
-  pages:  number;
-  batch:  0 | 1 | 2; // 0 = reset event between batches
+export interface Model {
+  name: string;
+  layers: number;
+  heads: number; // key and value heads
+  dim: number;
+  longest: number; // tokens the model can handle
 }
 
-const LC_SEQS   = 8;
-const LC_POOL   = 512;
-const LC_PROMPT = 7; // avg prompt length in tokens
+export const models: Model[] = [
+  { name: "GPT-2", layers: 12, heads: 12, dim: 64, longest: 1024 },
+  { name: "TinyLlama 1.1B", layers: 22, heads: 4, dim: 64, longest: 2048 },
+  { name: "Qwen3 0.6B", layers: 28, heads: 8, dim: 128, longest: 2048 },
+];
 
-function lcPoint(step: number, seqStep: number, batch: 0 | 1 | 2): LifecyclePoint {
-  const util   = batch === 0 ? 0 : parseFloat(((Math.ceil((LC_PROMPT + seqStep) / PAGE_SIZE) * LC_SEQS / LC_POOL) * 100).toFixed(1));
-  const pages  = batch === 0 ? 0 : Math.ceil((LC_PROMPT + seqStep) / PAGE_SIZE) * LC_SEQS;
-  const vramMB = batch === 0 ? 0 : parseFloat((pages * MB_PER_PAGE).toFixed(2));
+/** A key and a value, 2 bytes per number. */
+export const bytesPerToken = (m: Model) => 2 * m.layers * m.heads * m.dim * 2;
+
+// ---------------------------------------------------------------------------
+// Charts
+// ---------------------------------------------------------------------------
+
+/** "ours" is PageForge now, "before" is PageForge earlier, "other" is what it is compared with. */
+export type Tone = "ours" | "before" | "other";
+
+export interface Row {
+  name: string;
+  values: { name: string; tone: Tone; value: number; text: string }[];
+  /** A mark on this row's scale that is not a bar. */
+  mark?: { name: string; value: number; text: string };
+  detail: string;
+}
+
+export interface Chart {
+  id: string;
+  tab: string;
+  question: string;
+  answer: string;
+  axis: string;
+  source: string;
+  note?: string;
+  form: "bars" | "dots";
+  /** Alternatives the reader can choose from. Each has its own scale. */
+  views: { name: string; max: number; ticks: number[]; rows: Row[] }[];
+  lines?: { name: string; value: number; goal?: boolean }[];
+}
+
+const short = (name: string) => name.replace("Qwen/", "").replace(TINYLLAMA, "TinyLlama");
+
+function kernelRow(k: (typeof sessions.kernel)[number]): Row {
+  const [model, shape] = short(k.case).split(" ");
+  const [batch, tokens] = shape.split("x").map(Number);
   return {
-    step, util, vramMB, pages, batch,
-    util1: batch === 2 ? null : util, // batch 1 + reset point
-    util2: batch === 1 ? null : util, // reset point + batch 2
+    name: `${model}, ${batch} × ${tokens.toLocaleString("en-US")} tokens`,
+    values: [
+      { name: "First kernel", tone: "before", value: k.before, text: `${k.before.toFixed(2)}×` },
+      { name: "Kernel in 0.3", tone: "ours", value: k.to_flash, text: `${k.to_flash.toFixed(2)}×` },
+    ],
+    detail: `Per layer: PageForge ${k.ms.toFixed(3)} ms, FlashAttention ${k.flash_ms.toFixed(3)} ms`,
   };
 }
 
-export const lifecycleChartData: LifecyclePoint[] = [
-  // Batch 1: decode steps 0–29
-  ...Array.from({ length: 30 }, (_, i) => lcPoint(i, i, 1)),
-  // free() called — pool resets to 0
-  lcPoint(30, 0, 0),
-  // Batch 2: steps 31–60, drawn from the fully recovered pool
-  ...Array.from({ length: 30 }, (_, i) => lcPoint(31 + i, i, 2)),
+const ms = (x: number, digits = 1) => `${x.toFixed(digits)} ms`;
+const software = "GPT-2 in fp16";
+
+export const charts: Chart[] = [
+  {
+    id: "capacity",
+    tab: "Requests that fit",
+    question: "How many more requests fit?",
+    answer: `${about.ratio} times as many when lengths vary. Up to ${fixed(capacity.ratio)} times when every request is short.`,
+    axis: `Requests in ${about.budgetMB} MB of KV memory`,
+    source: `Measured. Mixed lengths: the real allocator, 20 random arrival orders. Best case: real GPT-2 requests, admitted until the pool was full. 16-token pages, against 512 reserved tokens per request.`,
+    note: "The gain depends on the lengths. It shrinks as requests approach the length that a static cache reserves.",
+    form: "bars",
+    views: [{
+      name: "",
+      max: 140,
+      ticks: [0, 35, 70, 105, 140],
+      rows: [
+        {
+          name: `Mixed lengths, ${about.shortest} to ${about.longest} tokens`,
+          values: [
+            { name: "Reserved up front", tone: "other", value: mixed.static, text: `${mixed.static}` },
+            { name: "PageForge", tone: "ours", value: mixed.sequences, text: about.requests },
+          ],
+          detail: "Average of 20 random arrival orders",
+        },
+        {
+          name: "Best case, all stop at 59 tokens",
+          values: [
+            { name: "Reserved up front", tone: "other", value: capacity.static_sequences, text: `${capacity.static_sequences}` },
+            { name: "PageForge", tone: "ours", value: capacity.paged_sequences, text: `${capacity.paged_sequences}` },
+          ],
+          detail: "Real requests, admitted until the pool was full",
+        },
+      ],
+    }],
+  },
+  {
+    id: "memory",
+    tab: "Memory held",
+    question: "How much memory do 32 requests hold?",
+    answer: `${fixed(memory.static_vs_paged_ratio)} times less than a static cache, and slightly more than a cache that grows freely.`,
+    axis: "MB held by 32 requests of 59 tokens",
+    source: `Measured on ${about.cacheDay}. ${software}.`,
+    note: "Hugging Face's DynamicCache grows with each request, but nothing limits the total. PageForge has a fixed pool, so a server knows what fits before it starts a request.",
+    form: "bars",
+    views: [{
+      name: "",
+      max: 640,
+      ticks: [0, 160, 320, 480, 640],
+      rows: [
+        ["Static cache", "other", memory.static_prealloc_max512_mb, "Reserves 512 tokens for each request"],
+        ["Hugging Face DynamicCache", "other", memory.dynamic_cache_mb, "Grows by one token per step, without a limit"],
+        ["PageForge", "ours", memory.paged_pages_in_use_mb, "4 pages of 16 tokens for each request"],
+      ].map(([name, tone, value, detail]) => ({
+        name: name as string,
+        values: [{ name: tone === "ours" ? "PageForge" : "Other caches", tone: tone as Tone, value: value as number, text: `${fixed(value as number)} MB` }],
+        detail: detail as string,
+      })),
+    }],
+  },
+  {
+    id: "kernel",
+    tab: "Kernel speed",
+    question: "Does scattering the memory slow attention down?",
+    answer: `Not in batches: ${about.toFlash} times FlashAttention's time. A single request is slower, ${span(single.map(k => k.to_flash))} times.`,
+    axis: "Time relative to FlashAttention's decode kernel. Lower is better.",
+    source: `Measured on ${about.engineDay}, medians per layer. The first kernel was measured the day before.`,
+    note: "FlashAttention needs pages of 256 tokens. PageForge uses 16, which wastes less. The new kernel runs on the GPU's tensor cores, which fixed the slow TinyLlama cases.",
+    form: "dots",
+    views: [
+      { name: "Batches of 8 and 32", max: 3, ticks: [0, 1, 2, 3], rows: batches.map(kernelRow) },
+      { name: "Single request", max: 16, ticks: [0, 4, 8, 12, 16], rows: single.map(kernelRow) },
+    ],
+    lines: [{ name: "FlashAttention", value: 1 }, { name: "Goal, 1.10", value: 1.1, goal: true }],
+  },
+  {
+    id: "step",
+    tab: "Step time",
+    question: "How long does one token take?",
+    answer: `${ms(qwen32.now.step_ms)} for 32 requests at once on Qwen3 0.6B. Reading the memory alone would take ${ms(qwen32.now.step_ms * qwen32.now.of_floor)}.`,
+    axis: "Milliseconds per decode step, 512 tokens per request",
+    source: `Step times measured on ${about.engineDay} and the day before. The reading time is modelled: weights and KV read once at ${Math.round(results.kernels.gather_gb_s)} GB/s.`,
+    form: "bars",
+    views: [{
+      name: "",
+      max: 20,
+      ticks: [0, 5, 10, 15, 20],
+      rows: sessions.steps.map(s => ({
+        name: `${short(s.model)}, ${s.batch === 1 ? "1 request" : `${s.batch} requests`}`,
+        values: [
+          { name: "First kernel", tone: "before" as Tone, value: s.before.step_ms, text: ms(s.before.step_ms) },
+          { name: "Kernel in 0.3", tone: "ours" as Tone, value: s.now.step_ms, text: ms(s.now.step_ms) },
+        ],
+        mark: { name: "Reading time (modelled)", value: s.now.step_ms * s.now.of_floor, text: ms(s.now.step_ms * s.now.of_floor) },
+        detail: `${Math.round(s.now.of_floor * 100)}% of the step is the time to read the memory once`,
+      })),
+    }],
+  },
+  {
+    id: "throughput",
+    tab: "Throughput",
+    question: "How does it compare with transformers?",
+    answer: `${traffic.random.speedup.toFixed(1)} times the throughput on random lengths, ${traffic.shared.speedup.toFixed(1)} times when prompts share a long beginning.`,
+    axis: "Output tokens per second, Qwen3 0.6B, up to 32 requests at a time",
+    source: `Measured on ${day(traffic.measured_on)}, with the first kernel. Not measured again with the new one.`,
+    note: "Two limits. The transformers engine ran without FlashAttention, which its fast path needs and which this machine cannot install. And the GPU was hot and slowed itself down during much of the run, for both engines.",
+    form: "bars",
+    views: [{
+      name: "",
+      max: 1400,
+      ticks: [0, 350, 700, 1050, 1400],
+      rows: ([["Random lengths", traffic.random], ["Shared start of 1,024 tokens", traffic.shared]] as const).map(([name, t]) => ({
+        name,
+        values: [
+          { name: "transformers, continuous batching", tone: "other" as Tone, value: t.transformers, text: whole(t.transformers) },
+          { name: "PageForge", tone: "ours" as Tone, value: t.pageforge, text: whole(t.pageforge) },
+        ],
+        detail: `${t.speedup.toFixed(2)} times the throughput`,
+      })),
+    }],
+  },
+  {
+    id: "drop-in",
+    tab: "Drop-in cache",
+    question: "What does the drop-in cache cost?",
+    answer: `PagedKVCache adds ${overhead(cache.gpt2)} to a decode step on GPT-2 and ${overhead(cache[TINYLLAMA])} on TinyLlama. The outputs are the same to the bit.`,
+    axis: "Milliseconds per decode step, one request, median",
+    source: `Measured on ${day(traffic.measured_on)}. Largest difference between the outputs: ${parity.max_abs_logit_diff}, over ${parity.prompts} prompts of ${parity.steps} steps.`,
+    note: `This cache copies the pages together before each step, so the model needs no change. The time goes to the CPU, not the GPU. An older version that stored each layer separately cost ${Math.round(latency.p50_overhead_pct)}%, with ${profile.paged.cache_update_host_ms.toFixed(1)} ms of CPU work per step.`,
+    form: "bars",
+    views: [{
+      name: "",
+      max: 20,
+      ticks: [0, 5, 10, 15, 20],
+      rows: ([["GPT-2", cache.gpt2], ["TinyLlama 1.1B", cache[TINYLLAMA]]] as const).map(([name, c]) => ({
+        name,
+        values: [
+          { name: "Hugging Face DynamicCache", tone: "other" as Tone, value: c.dynamic_ms, text: ms(c.dynamic_ms, 2) },
+          { name: "PagedKVCache", tone: "ours" as Tone, value: c.paged_ms, text: ms(c.paged_ms, 2) },
+        ],
+        detail: `${ms(c.gap_ms, 2)} more per step, median of paired trials`,
+      })),
+    }],
+  },
 ];
 
-const _peakB1 = lifecycleChartData.find(d => d.step === 29)!;
-
-export const lifecycleMeta = {
-  naiveMB:   parseFloat(naiveMB(LC_SEQS).toFixed(1)),          // 151.0 MB
-  peakVRAM:  parseFloat(_peakB1.vramMB.toFixed(1)),            // 14.2 MB (step 29)
-  peakPct:   parseFloat((_peakB1.vramMB / naiveMB(LC_SEQS) * 100).toFixed(1)), // 9.4%
-  peakPages: _peakB1.pages,                                    // 24 pages
-};
-
 // ---------------------------------------------------------------------------
-// Allocator stress test  (measured: results.allocator, called from Python)
+// Goals. The plan fixed them before the runs.
 // ---------------------------------------------------------------------------
 
-const alloc = results.allocator;
+export interface Goal {
+  goal: string;
+  target: string;
+  result: string;
+  verdict: "met" | "failed" | "dropped";
+  why: string;
+}
 
-export const stressResult = {
-  cycles:         500,
-  seqsPerCycle:    16,
-  pagesPerSeq:      8,
-  throughputMpps: round(alloc.pages_per_s / 1e6, 1),
-  elapsedSec:     round((500 * 16 * 8 * 2) / alloc.pages_per_s, 4),
-  leaks:          alloc.leaked_pages,
-  oomErrors:         0,
-  passed:         alloc.leaked_pages === 0,
-};
+const verdict = (gate: keyof typeof gates) => (gates[gate] === "met" ? "met" : "failed");
+
+export const goals: Goal[] = [
+  {
+    goal: "Read scattered pages as fast as FlashAttention",
+    target: "at most 1.10×",
+    result: `${about.toFlash}×`,
+    verdict: verdict("B"),
+    why: "Time of the decode kernel for batches of 8 and 32 requests on Qwen3 0.6B and TinyLlama, relative to FlashAttention's kernel for paged memory. The first kernel failed this on TinyLlama. The one in 0.3 uses the GPU's tensor cores.",
+  },
+  {
+    goal: "Come close to the limit of the memory bandwidth",
+    target: "at least 0.70",
+    result: qwen32.now.of_floor.toFixed(2),
+    verdict: verdict("D"),
+    why: "How much of a step with 32 requests is spent on the one thing that cannot be avoided: reading the weights and the KV memory once. The reading time is modelled from the measured bandwidth, the step is measured.",
+  },
+  {
+    goal: "Check every page for stale entries",
+    target: "at most 1% slower",
+    result: `${((Math.max(...batches.map(k => k.check)) - 1) * 100).toFixed(1)}%`,
+    verdict: verdict("F"),
+    why: "Upper end of the 95% interval, in batches. The kernel compares each entry of the block table with the page's own counter.",
+  },
+  {
+    goal: "Same results when memory is short",
+    target: "0 rows differ",
+    result: `${pressure.different} of ${whole(pressure.logit_rows)}`,
+    verdict: verdict("G"),
+    why: `${pressure.requests} requests on half of the memory they want, compared with a run without pressure. Each row holds the model's scores for one token. This holds in exact mode. Without it, ${pressure.other_tokens_if_not_exact} of the ${pressure.requests} requests got other tokens.`,
+  },
+  {
+    goal: "Same bits on the CPU and the GPU at almost no cost",
+    target: "at most 1.05×",
+    result: `${span(batches.map(k => k.exact_to_fast))}×`,
+    verdict: verdict("C"),
+    why: "The bits are the same, but on TinyLlama the exact kernel takes about twice as long. So it is an option, Engine(exact=True), and not the default.",
+  },
+  {
+    goal: "Read a shared prompt start once per batch",
+    target: `at least ${packing.goal}× faster`,
+    result: `${packing.at_most.toFixed(2)}×`,
+    verdict: "dropped",
+    why: `The calculation promised ${packing.by_formula.toFixed(2)}×. A batch that reads only the bytes such a kernel would still need was ${packing.at_most.toFixed(2)}× faster, and a real kernel cannot beat that. The GPU's cache already saves most of the repeated reads, so this was not built.`,
+  },
+];
 
 // ---------------------------------------------------------------------------
-// System context  (recorded by the benchmark run)
+// Question cards
 // ---------------------------------------------------------------------------
 
-const env = results.env;
+export interface Card {
+  picture: "share" | "full" | "stale" | "same" | "replay" | "once";
+  question: string;
+  answer: string;
+  proof: string;
+}
 
-export const systemSpecs = {
-  gpu:          env.gpu.replace("NVIDIA GeForce ", "NVIDIA "),
-  vram:         `${env.vram_gb} GB`,
-  driver:       env.driver,
-  torchCuda:    env.torch_cuda,
-  compute:      `${env.sm} (Ada Lovelace)`,
-  pytorch:      env.torch,
-  cupy:         env.cupy,
-  transformers: env.transformers,
-  pageforgeRs:  env.pageforge_rs,
-  python:       env.python,
-  measuredAt:   results.measured_at.slice(0, 10),
-};
+export const cards: Card[] = [
+  {
+    picture: "share",
+    question: "Two prompts start the same. Is the start stored twice?",
+    answer: "No. Both requests point to the same pages. A page that a request wants to write to is copied first, if someone else holds it too.",
+    proof: `With a shared start of 1,024 tokens: ${whole(traffic.shared.pageforge)} tokens per second, against ${whole(traffic.shared.transformers)} for transformers. Its limits are under Throughput.`,
+  },
+  {
+    picture: "full",
+    question: "What happens when the memory is full?",
+    answer: "Cached prompt starts go first. Then the newest request moves to the computer's main memory, or is computed again later, whichever costs less. The oldest request always continues.",
+    proof: `${pressure.requests} requests on half of the memory they wanted: all of them finished.`,
+  },
+  {
+    picture: "stale",
+    question: "Can a request read memory that now belongs to another?",
+    answer: "Every page counts how often it was handed out. The kernel compares that count with the one in the request's table. If they differ, the request fails instead of answering from someone else's memory.",
+    proof: "One gap remains: a wrong entry that names a page still in use, with the right count, passes the check.",
+  },
+  {
+    picture: "same",
+    question: "Does the answer depend on who else is using the GPU?",
+    answer: "In exact mode it does not. Every request is computed in the same pieces, whatever else is running, down to the last bit.",
+    proof: `${pressure.different} of ${whole(pressure.logit_rows)} rows differ under pressure. In the default mode, ${pressure.other_tokens_if_not_exact} of ${pressure.requests} requests got other tokens.`,
+  },
+  {
+    picture: "replay",
+    question: "Does Python slow the GPU down?",
+    answer: "Python launches a step once and the GPU records it as a graph. After that, a single call replays the whole step.",
+    proof: `Launching ${launch.kernels} kernels costs ${launch.eager_host_ms.toFixed(1)} ms of CPU time one by one, and ${launch.replay_host_ms.toFixed(2)} ms as a graph. Measured.`,
+  },
+  {
+    picture: "once",
+    question: "Could a batch read its shared start just once?",
+    answer: "It could, but it is not worth it. The GPU's own cache already avoids most of the repeated reads. This idea was measured and dropped.",
+    proof: `At most ${packing.at_most.toFixed(2)}× faster. The goal was ${packing.goal}×.`,
+  },
+];
 
-export const kernelBandwidth = {
-  gatherGBs:  Math.round(results.kernels.gather_gb_s),
-  scatterGBs: Math.round(results.kernels.scatter_layer_gb_s),
-  copyGBs:    Math.round(results.kernels.torch_d2d_copy_gb_s),
-};
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
-export const parity = results.parity;
-export const testCounts = {
+const file = tests.python.by_file;
+const areas = [
+  { name: "Rust core and scheduler", count: tests.rust.passed + tests.rust.failed, about: "Page rules, prefix sharing and scheduling, checked against a simple reference model with random calls." },
+  { name: "Decode kernel", count: file.test_paged + file.test_paged_gpu, about: "Both builds against 64-bit arithmetic, fixed hashes, stale entries and any order of threads." },
+  { name: "Engine", count: file.test_engine + file.test_engine_gpu, about: "Sharing, failures at every point, twice more memory wanted than there is, and replayed graphs." },
+  { name: "PagedKVCache", count: file.test_cache + file.test_cache_cpu + file.test_fused_scatter + file.test_kernels, about: "Outputs identical to Hugging Face's cache, retries, and no leaks." },
+  { name: "Allocator and pool from Python", count: file.test_allocator + file.test_pool, about: "The bindings, and pages that wait for the GPU." },
+];
+const counted = areas.reduce((sum, a) => sum + a.count, 0);
+
+export const testing = {
+  total: tests.total,
   passed: tests.total_passed,
-  total:  tests.total,
-  python: tests.python.passed,
-  rust:   tests.rust.passed,
-  breakdown: [
-    `Rust allocator (${tests.rust.passed})`,
-    `CUDA kernels (${tests.python.by_file.test_kernels})`,
-    `GPT-2 parity + cache (${tests.python.by_file.test_cache})`,
-    `Allocator via PyO3 (${tests.python.by_file.test_allocator})`,
-    `CLI (${tests.python.by_file.test_cli})`,
-  ].join(" · "),
+  failed: tests.rust.failed + tests.python.failed,
+  notRun: tests.rust.not_run + tests.python.not_run,
+  areas: [...areas, { name: "Benchmarks and command line", count: tests.total - counted, about: "Rehearsals of the GPU sessions, and guards that keep other runs from overwriting GPU results." }],
+  /** The tests that did not run are in tests/test_paged.py: two need the address sanitizer, one needs clang++. */
+  notRunArea: "Decode kernel",
 };
 
-// ---------------------------------------------------------------------------
-// Comparison table rows (static data — derived from benchmarks above)
-// ---------------------------------------------------------------------------
-
-export interface CompRow {
-  metric:    string;
-  baseline:  string;
-  pageforge: string;
-  delta:     string;
-  better:    "paged" | "baseline" | "neutral";
-}
-
-const mem = results.memory;
-const cap = results.capacity;
-
-// Memory comparison: PageForge vs static pre-allocation (both measured)
-export const memoryCompRows: CompRow[] = [
-  {
-    metric:    "KV held by 32 seqs at step 50",
-    baseline:  `${round(mem.static_prealloc_max512_mb)} MB`,
-    pageforge: `${round(mem.paged_pages_in_use_mb)} MB`,
-    delta:     `${round(mem.static_vs_paged_ratio)}× less`,
-    better:    "paged",
-  },
-  {
-    metric:    `Seqs in one ${Math.round(cap.kv_budget_mb)} MB budget (to 59 tokens)`,
-    baseline:  `${cap.static_sequences}`,
-    pageforge: `${cap.paged_sequences}`,
-    delta:     `${round(cap.ratio)}×`,
-    better:    "paged",
-  },
-  {
-    metric:    "HF DynamicCache, same 32 seqs",
-    baseline:  "-",
-    pageforge: `${round(mem.dynamic_cache_mb)} MB`,
-    delta:     "grows too; no pool bound",
-    better:    "neutral",
-  },
-  {
-    metric:    "Allocation strategy",
-    baseline:  "Static (eager max_len)",
-    pageforge: "On-demand (page granularity)",
-    delta:     "-",
-    better:    "neutral",
-  },
-];
-
-// Latency comparison: PageForge vs HF DynamicCache (measured)
-export const latencyCompRows: CompRow[] = [
-  {
-    metric:    "Decode P50 latency",
-    baseline:  `${round(lat.dynamic_cache_ms.p50, 2)} ms`,
-    pageforge: `${round(lat.paged_ms.p50, 2)} ms`,
-    delta:     `+${Math.round(lat.p50_overhead_pct)}%`,
-    better:    "baseline",
-  },
-  {
-    metric:    "Decode P99 tail latency",
-    baseline:  `${round(lat.dynamic_cache_ms.p99, 2)} ms`,
-    pageforge: `${round(lat.paged_ms.p99, 2)} ms`,
-    delta:     `+${Math.round(lat.p99_overhead_pct)}%`,
-    better:    "baseline",
-  },
-  {
-    metric:    "GPU busy time per step",
-    baseline:  `${gpuMsDynamic} ms`,
-    pageforge: `${gpuMsPaged} ms`,
-    delta:     "no measurable change",
-    better:    "neutral",
-  },
-  {
-    metric:    "CPU time in cache update per step",
-    baseline:  "-",
-    pageforge: `${round(profile.paged.cache_update_host_ms, 1)} ms`,
-    delta:     "the overhead",
-    better:    "baseline",
-  },
-  {
-    metric:    "Logits vs DynamicCache",
-    baseline:  "reference",
-    pageforge: `max diff ${results.parity.max_abs_logit_diff}`,
-    delta:     "bit-exact",
-    better:    "neutral",
-  },
-];
-
-// ---------------------------------------------------------------------------
-// KPI summary cards (all measured)
-// ---------------------------------------------------------------------------
-
-export const kpis = {
-  capacityRatio:       round(cap.ratio),
-  pagedSeqs:           cap.paged_sequences,
-  staticSeqs:          cap.static_sequences,
-  memoryRatio:         round(mem.static_vs_paged_ratio),
-  latencyOverheadP50:  Math.round(lat.p50_overhead_pct),
-  allocThroughputMpps: stressResult.throughputMpps,
-  totalTests:          tests.total,
-  testsPassing:        tests.total_passed,
-};
-
-// Roadmap items — planned optimizations
-export const roadmap = [
-  {
-    title:  "Cut host-side dispatch",
-    detail: "Cache CuPy views of the pool and fuse the 24 per-layer scatters into one launch. The profile shows the overhead is CPU launch time, not GPU work.",
-    status: "planned",
-  },
-  {
-    title:  "Prefix KV-cache sharing",
-    detail: "Sequences with identical prompt prefixes share page blocks — eliminates redundant computation.",
-    status: "planned",
-  },
-  {
-    title:  "Beam search block tables",
-    detail: "Multi-parent block table for copy-on-write page sharing across beam candidates.",
-    status: "planned",
-  },
-  {
-    title:  "CUDA Graph capture",
-    detail: "Stable page-ID layout per step enables CUDA Graph for zero-dispatch inference.",
-    status: "planned",
-  },
-];
+export const singleSlower = span(single.map(k => k.to_flash));
+export const exactSlower = Math.max(...batches.map(k => k.exact_to_fast)).toFixed(1);

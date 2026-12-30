@@ -16,12 +16,34 @@ pytest.importorskip("_pageforge")
 
 from pageforge.backend import HostBackend  # noqa: E402
 from pageforge.engine import GREEDY, MAX_TOP_K, Engine, Sampling  # noqa: E402
-from tests import fake_graph  # noqa: E402
-from tests.test_cache_cpu import MODELS, N_LAYERS  # noqa: E402
+from tests import fake_cupy, fake_graph  # noqa: E402
+from tests.test_cache_cpu import MODELS as SMALL_MODELS  # noqa: E402
+from tests.test_cache_cpu import N_LAYERS  # noqa: E402
 
 pytestmark = pytest.mark.cxx
 
 VOCAB = 97
+
+
+def _wide():
+    """8 query heads per KV head of dim 64, as in TinyLlama. The only one here that the fast kernel build takes."""
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    return LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=VOCAB,
+            hidden_size=32,
+            intermediate_size=48,
+            num_hidden_layers=N_LAYERS,
+            num_attention_heads=8,
+            num_key_value_heads=1,
+            head_dim=64,
+            max_position_embeddings=128,
+        )
+    )
+
+
+MODELS = SMALL_MODELS | {"wide": _wide}
 
 
 @functools.cache
@@ -96,20 +118,15 @@ def test_logits_match_a_full_precision_run(name):
     _drain(engine)
 
 
-class CapturedBackend(HostBackend):
-    def _launch(self, *args):
-        fake_graph.launch(lambda: super(CapturedBackend, self)._launch(*args))
-
-
 @pytest.mark.parametrize("name", MODELS)
 def test_a_captured_decode_step_replays_for_other_requests(monkeypatch, name):
     """Lengths, tables, tokens and sampling all change between replays. Whatever was not read from a buffer is stale."""
-    fake_graph.install(monkeypatch)
+    fake_cupy.install(monkeypatch)
     prompts = _prompts(1, 5, 16, 17, 40, 33, 50, 8)
     hot = Sampling(temperature=3.0, seed=1)
     outputs = []
     for graphs in (False, True):
-        engine = _engine(name, 60, backend=CapturedBackend, graphs=graphs)
+        engine = _engine(name, 60, backend=fake_cupy.FakeCudaBackend, graphs=graphs)
         ids = [engine.add(p, 12 + i, sampling=hot if i % 3 == 0 else GREEDY) for i, p in enumerate(prompts)]
         done = {}
         while len(done) < len(ids):
@@ -119,6 +136,52 @@ def test_a_captured_decode_step_replays_for_other_requests(monkeypatch, name):
         _drain(engine)
     assert outputs[0] == outputs[1]
     assert engine.backend.work["replays"] > 20 and 2 <= len(engine._graphs) <= 6
+
+
+@pytest.mark.parametrize("invalid", [False, True], ids=["python error", "capture made invalid"])
+def test_a_capture_that_fails_is_forgotten(monkeypatch, invalid):
+    """Torch is back on its own stream, the unfinished graph is gone, and the engine goes on, with graphs."""
+    fake_cupy.install(monkeypatch)
+    prompts = _prompts(5, 25, 38)
+    want = [c.tokens for c in _engine().generate(prompts, 10)]
+    engine = _engine(backend=fake_cupy.FakeCudaBackend, graphs=True)
+    real, failures = engine._attend, []
+
+    def attend(layer, *args):
+        if fake_graph.capturing() and layer == 1 and len(failures) < 3:
+            failures.append(layer)
+            if invalid:
+                fake_graph.forbidden("injected")
+            raise torch.OutOfMemoryError("CUDA out of memory (injected)")
+        return real(layer, *args)
+
+    monkeypatch.setattr(engine, "_attend", attend)
+    ids, done, raised = [engine.add(p, 10) for p in prompts], {}, 0
+    while len(done) < 3:
+        try:
+            done |= {c.request: c.tokens for c in engine.step()}
+        except RuntimeError:  # an OutOfMemoryError is one too
+            raised += 1
+            assert not engine._graphs
+        assert torch.cuda.current_stream() is fake_graph.HOME
+        engine.scheduler.check_invariants()
+    assert raised == len(failures) == 3 and [done[i] for i in ids] == want
+    assert engine.backend.work["replays"] > 5
+    _drain(engine)
+
+
+def test_the_fake_gpu_refuses_what_cuda_refuses_during_a_capture(monkeypatch):
+    """Run 1 of GPU session 2: tensors were converted for CuPy while its stream was not torch's."""
+    fake_cupy.install(monkeypatch)
+    engine = _engine(backend=fake_cupy.FakeCudaBackend, graphs=True)
+    monkeypatch.setattr(fake_cupy.Stream, "from_external", staticmethod(lambda _: fake_cupy._on(None)))
+    with pytest.raises(RuntimeError, match="previous error during capture"):
+        engine.generate(_prompts(5), 5)
+
+
+def test_only_exact_engines_use_the_exact_kernel():
+    assert [_engine("wide", exact=e).backend.defines["FAST"] for e in (False, True)] == [1, 0]
+    assert _engine("llama").backend.defines["FAST"] == 0, "its head_dim is 8, which the fast build cannot read"
 
 
 def test_a_decode_step_reads_pages_in_place():

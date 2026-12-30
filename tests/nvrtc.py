@@ -16,7 +16,8 @@ def library() -> ctypes.CDLL | None:
         for builtins in (p for p in files if "builtins" in p.name):
             ctypes.CDLL(str(builtins))  # NVRTC opens it by name later, and finds it because it is already loaded
         for path in files:
-            if path.name.startswith(("libnvrtc.so", "nvrtc64")) and "builtins" not in path.name:
+            # On Windows the wheel also holds an ".alt" build, which needs a DLL that is not in the wheel.
+            if path.name.startswith(("libnvrtc.so", "nvrtc64")) and ".alt." not in path.name:
                 return ctypes.CDLL(str(path))
     return None
 

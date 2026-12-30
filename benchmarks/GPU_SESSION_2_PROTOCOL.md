@@ -82,4 +82,83 @@ Session 1's rules were ambiguous in two places. This is the rule for every gate 
 
 ## Deviations
 
-None yet: the session has not been run.
+Three runs on 2026-12-29, all on mains power, driver 621.24. No question, method, count or threshold changed between them. The code did, twice, because of bugs of ours.
+
+| Run | Files in `benchmarks/results/gpu_session_2/` | Outcome |
+|---|---|---|
+| 1 | `20261229T210304Z-3aa27ef48.json`, and `20261229T210434Z-3aa27ef48.json` for the repeat of the failed sections | 20 GPU tests failed. The other six sections crashed, twice, before any timing |
+| 2 | `20261229T210836Z-d8eb8d6c3.json` | All sections completed except `attention` |
+| 3 | `20261229T213601Z-91d66a2dd.json` | `attention` alone, completed |
+
+- **Run 1: graph capture.** `CudaBackend._launch` converted tensors for CuPy before it switched to torch's stream. DLPack then makes CuPy's default stream wait for torch's, which CUDA forbids during a capture (error 906). Torch stayed on the broken capture stream, so later sections in the same process failed whatever they did. The conversion now happens on torch's stream.
+- **Why the rehearsal missed it:** it replaces `_launch`, the method that had the bug.
+- **Run 2: FlashAttention's shared memory.** Its kernels need 73,728 or 81,920 bytes of dynamic shared memory. CUDA refuses more than 49,152 unless the program raises the limit first. The launcher did not. It does now.
+- **A check between runs 2 and 3:** every variant in all 8 cases was replayed from a graph and compared with the fp64 reference. It printed errors only, no timings.
+- **Commit names.** The history was rewritten after the runs. `d8eb8d6` is now `775ad32` and `91d66a2` is now `a36d84a`. The kernels, engine and benchmark code are the same. The files of runs 2 and 3 keep the old names.
+- **Repeated for heat:** `tests` (6% of samples in both attempts) and `traffic` (63%, then 67%). Both attempts are in the file and the later one counts. The repeat of `traffic` was as hot as the first attempt, so its absolute numbers are those of a throttled GPU.
+
+## Results
+
+All numbers are measured on the RTX 4070 Laptop unless labelled. Brackets hold the 95% interval.
+
+| Gate | Question | Verdict |
+|---|---|---|
+| B | Decode kernel at most 1.10x FlashAttention's time | **Failed** (met on Qwen3, failed on TinyLlama) |
+| C | Bit contract costs at most 5% | **Failed** (met on Qwen3, failed on TinyLlama) |
+| D | At least 0.70 of the bandwidth floor at batch 32 | **Met**, 0.84 |
+| E | Packing could gain at least 1.5x | **Met**, at most 1.87x |
+| F | Generation check costs at most 1% | **Undecided**, so not shown |
+| G | Same bits with half of the KV memory | **Met** |
+
+**1. `tests`: the 4070 computes what the CPU computes.** 124 of 124 GPU tests passed, including the 32 golden hashes, 165 of 165 injected stale entries, and replayed graphs against eager execution bit for bit. Also 82 Rust and 291 Python tests passed; 130 were not run, for lack of a C++ compiler. So by the decision rule for C, the CPU's checks vouch for the GPU.
+
+**2. `attention`: as fast as FlashAttention on Qwen3, half as fast or less on TinyLlama.** Milliseconds per layer, and ratios:
+
+| Case | `paged` | `flash` | B: `paged` / `flash` | C: `paged` / `fast` | F: `paged` / `no_tags` |
+|---|---|---|---|---|---|
+| Qwen3 32 x 512 | 0.289 | 0.286 | 1.008 | 1.018 | 1.000 |
+| Qwen3 32 x 2048 | 1.125 | 1.123 | 1.002 | 1.014 | 1.000 |
+| Qwen3 8 x 2048 | 0.281 | 0.280 | 1.002 | 1.010 | 0.997 |
+| Qwen3 1 x 2048 (reported only) | 0.095 | 0.027 | 3.53 | 1.355 | 1.025 |
+| TinyLlama 32 x 512 | 0.153 | 0.078 | 1.97 | 1.044 | 0.999 |
+| TinyLlama 32 x 2048 | 0.572 | 0.283 | 2.03 | 1.064 | 1.007 [1.004, 1.012] |
+| TinyLlama 8 x 2048 | 0.201 | 0.077 | 2.62 | 1.127 | 1.003 |
+| TinyLlama 1 x 2048 (reported only) | 0.159 | 0.011 | 15.0 | 1.170 | 1.004 |
+
+- No case is void: the largest error against fp64 is 0.34% and no fault was raised.
+- **Where the time goes** [model]: at 32 x 2048 our kernel reads KV at about 238 GB/s on Qwen3, which is the memory's speed, and at about 117 GB/s on TinyLlama, while FlashAttention reaches about 237 GB/s there. So memory is the limit on Qwen3 and something else is on TinyLlama. Two suspects, neither tested: the arithmetic of 8 query heads per KV head in one thread block, and too few thread blocks at small batches. Ours starts one per sequence and KV head, FlashAttention also splits along the sequence.
+- F fails to be shown in one case only, by 0.2 percentage points of its interval.
+
+**3. `gap`: the TinyLlama question of session 1 is closed.** The one-launch scatter ran in every counted step.
+
+| | `DynamicCache` | Paged | Gap |
+|---|---|---|---|
+| GPT-2 | 5.85 ms | 6.94 ms | 1.09 ms [0.96, 1.21], +19% |
+| TinyLlama | 16.27 ms | 17.50 ms | 1.20 ms [0.74, 1.40], +7% |
+
+**4. `engine`: gate D met.** Decode steps at a mean length of 512 tokens. The floor is modelled, the steps are measured.
+
+| | Floor | Step, graphs | Step, eager | Floor / step, graphs |
+|---|---|---|---|---|
+| Qwen3, batch 1 | 5.56 ms | 7.92 ms | 32.74 ms | 0.70 |
+| Qwen3, batch 8 | 7.39 ms | 9.69 ms | 32.90 ms | 0.76 |
+| Qwen3, batch 32 (decides) | 13.65 ms | 16.26 ms | 31.98 ms | **0.84** [0.838, 0.840] |
+| TinyLlama, batch 32 | 10.84 ms | 14.96 ms | 19.10 ms | 0.72 |
+
+**5. `traffic`: more throughput than transformers' SDPA path.** Output tokens per second, Qwen3-0.6B, second attempt, throttled in 67% of samples:
+
+| | PageForge | transformers (its better setting) | Ratio |
+|---|---|---|---|
+| `random` | 1282 | 454 | 2.86x [2.82, 2.86] |
+| `shared` | 1079 | 181 | 5.96x [5.94, 5.96] |
+
+- The first attempt gave 2.82x and 5.95x, so heat did not change the comparison.
+- **This is transformers without FlashAttention,** which it cannot get here. It says nothing about its fast path, nano-vLLM or vLLM.
+- 98% and 95% of the requests start with the same token in both engines, so the comparison is valid. 51% and 36% have the same tokens to the end.
+
+**6. `pressure`: gate G met.** With half of the KV that the requests want, recomputation, swapping and the calibrated choice each complete all requests with every token and all 2,371 rows of logits equal to the uncontended run.
+
+- Total time: 3.95 s with recomputation, 3.87 s with swapping, 3.86 s calibrated. The calibration chose to swap. The intervals of the first two overlap, so an advantage of swapping is not shown.
+- With `exact=False`, 304 of the 2,371 rows differ and 1 of 24 requests gets other tokens.
+
+**7. `packing`: gate E met.** The decode kernel takes 54% of a step [53%, 55%]. Reading shared pages once could therefore speed up decode by at most 1.87x [1.85, 1.89]. That is a bound, not a result.

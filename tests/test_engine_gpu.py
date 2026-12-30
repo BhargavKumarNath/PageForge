@@ -8,8 +8,8 @@ import torch
 
 pytestmark = pytest.mark.gpu
 
-from tests.test_cache_cpu import MODELS, N_LAYERS  # noqa: E402
-from tests.test_engine import LENGTHS, RECOMPUTE, SWAP, Recorder, _drain, _prompts  # noqa: E402
+from tests.test_cache_cpu import N_LAYERS  # noqa: E402
+from tests.test_engine import LENGTHS, MODELS, RECOMPUTE, SWAP, Recorder, _drain, _prompts  # noqa: E402
 
 DEVICE = "cuda"
 
@@ -101,6 +101,36 @@ def test_running_out_of_memory_mid_forward_changes_nothing(model, monkeypatch):
         except torch.OutOfMemoryError:
             failures += 1
     assert failures > 2 and [done[i] for i in ids] == want
+    _drain(engine)
+
+
+@pytest.mark.parametrize("invalid", [False, True], ids=["python error", "capture made invalid"])
+def test_a_capture_that_fails_is_forgotten(model, monkeypatch, invalid):
+    prompts = _prompts(5, 25, 38)
+    want = [c.tokens for c in _engine(model).generate(prompts, 10)]
+    engine, home = _engine(model), torch.cuda.current_stream()
+    real, failures = engine._attend, []
+
+    def attend(layer, *args):
+        capturing = torch.cuda.is_current_stream_capturing()
+        if capturing and layer == 1 and len(failures) < 3:
+            failures.append(layer)
+            if invalid:
+                torch.cuda.synchronize()  # not allowed here, so CUDA gives up the capture
+            raise torch.OutOfMemoryError("injected")
+        return real(layer, *args)
+
+    monkeypatch.setattr(engine, "_attend", attend)
+    ids, done, raised = [engine.add(p, 10) for p in prompts], {}, 0
+    while len(done) < 3:
+        try:
+            done |= {c.request: c.tokens for c in engine.step()}
+        except RuntimeError:
+            raised += 1
+            assert not engine._graphs
+        assert torch.cuda.current_stream() == home
+    assert raised == len(failures) == 3, "a failed capture may cost its own step and no other"
+    assert [done[i] for i in ids] == want and engine.backend.work["replays"] > 5
     _drain(engine)
 
 

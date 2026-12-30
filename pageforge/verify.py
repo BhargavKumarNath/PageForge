@@ -151,7 +151,7 @@ def hashes(make: type[Backend], case: Case, **kwargs) -> dict[str, str]:
 # -- the fp64 reference ----------------------------------------------------------------------------------------------
 
 
-def reference(batch: Batch, row: int) -> tuple[torch.Tensor, torch.Tensor]:
+def reference(batch: Batch, row: int, *, fast: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
     """Exact attention for one row in fp64, and a bound on the error the fp32 kernel may make: (heads * group, dim).
 
     With u = 2^-24 and gamma(n) = n u / (1 - n u):
@@ -162,6 +162,11 @@ def reference(batch: Batch, row: int) -> tuple[torch.Tensor, torch.Tensor]:
       every weight is off by a factor within exp(+-eta), eta = E + (c + 1) * 92 u, up to a common factor that cancels;
     * numerator and denominator are sums of at most n = length / lanes + lanes + c + 2 rounded steps;
     * weights below e^-87 count as zero.
+
+    The ``fast`` build adds the products one by one, so E = gamma(dim + 1) * ..., and so do the sums over the tokens. It
+    rounds a weight to the sum of two 16-bit floats, which is off by at most 64 u in bf16. In fp16 it is off by 2^-25 at
+    most, because the second part may be too small for fp16. NVIDIA does not document how the tensor cores round. The
+    bound assumes that they are as good as fp32, and the tests check it on the GPU.
     """
     g, u = batch.geometry, 2.0**-24
     k, v = batch.k[row].double(), batch.v[row].double()
@@ -173,12 +178,16 @@ def reference(batch: Batch, row: int) -> tuple[torch.Tensor, torch.Tensor]:
     def gamma(n: int) -> float:
         return n * u / (1 - n * u)
 
-    error = gamma(g.dim // 8 + 4) * scale * (q.abs() @ k.abs().transpose(1, 2)).amax(-1, keepdim=True)
+    adds = g.dim + 1 if fast else g.dim // 8 + 4
+    error = gamma(adds) * scale * (q.abs() @ k.abs().transpose(1, 2)).amax(-1, keepdim=True)
     chunks, lanes = -(-length // CHUNK), 128 // (g.dim // 8)
     spread = torch.expm1(2 * (error + (chunks + 1) * 92 * u))
-    steps = length // lanes + 1 + lanes + chunks + 2
+    steps = 2 * length + chunks + 8 if fast else length // lanes + 1 + lanes + chunks + 2
+    if fast:
+        spread = spread + 2 * 64 * u
     bound = (spread + 2 * gamma(steps) * (1 + spread)) * (p @ v.abs())
-    bound = bound + length * math.exp(-87) * v.abs().amax((1, 2), keepdim=True)
+    lost = 2.0**-25 if fast and g.dtype == torch.float16 else math.exp(-87)
+    bound = bound + length * lost * v.abs().amax((1, 2), keepdim=True)
     return want.reshape(-1, g.dim), bound.reshape(-1, g.dim)
 
 

@@ -15,8 +15,8 @@ import torch
 
 pytest.importorskip("_pageforge")
 
-from tests import cpu_kernels, fake_graph  # noqa: E402
-from tests.test_engine import CapturedBackend  # noqa: E402
+from tests import cpu_kernels, fake_cupy  # noqa: E402
+from tests.fake_cupy import FakeCudaBackend  # noqa: E402
 from tests.test_gpu_session_1 import HostEvent, _tiny_model  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
@@ -27,32 +27,10 @@ import gpu_session_1 as s1  # noqa: E402
 import gpu_session_2 as session  # noqa: E402
 
 
-class FakeFlash(flash.FlashDecode):
-    """Appends and attends in the layout that FlashAttention gets, with torch."""
-
-    wrong = 0.0
-
-    def decode(self, layer, q, k, v, tables, lens, scale):
-        out = torch.empty_like(q)
-
-        def run():
-            self.parameters(layer, q, k, v, tables, lens, scale)
-            for b, n in enumerate(lens.tolist()):
-                page, slot = tables[b, n // flash.PAGE], n % flash.PAGE
-                self.pool[layer, 0, page, slot], self.pool[layer, 1, page, slot] = k[b], v[b]
-                keys, values = (x[tables[b].long()].flatten(0, 1)[: n + 1].double() for x in self.pool[layer])
-                heads = q[b].double().view(self.heads, self.group, self.dim)
-                weight = (torch.einsum("hgd,nhd->hgn", heads, keys) * scale).softmax(-1)
-                out[b] = torch.einsum("hgn,nhd->hgd", weight, values).flatten(0, 1) * (1 + self.wrong)
-
-        fake_graph.launch(run)
-        return out
-
-
 @pytest.fixture(autouse=True)
 def on_cpu(monkeypatch):
     cpu_kernels.install(monkeypatch)
-    fake_graph.install(monkeypatch)
+    fake_cupy.install(monkeypatch)
     for name, value in {
         "DEVICE": "cpu",
         "make_event": HostEvent,
@@ -62,9 +40,7 @@ def on_cpu(monkeypatch):
         "load": _tiny_model,
     }.items():
         monkeypatch.setattr(s1, name, value)
-    monkeypatch.setattr(session, "BACKEND", CapturedBackend)
-    monkeypatch.setattr(flash, "FlashDecode", FakeFlash)
-    monkeypatch.setattr(FakeFlash, "wrong", 0.0)
+    monkeypatch.setattr(session, "BACKEND", FakeCudaBackend)
 
 
 def test_verdicts():
@@ -91,9 +67,19 @@ def test_attention_section(monkeypatch):
     assert case["faults"] == 0 and max(case["worst_error"].values()) < 0.01
     assert [len(x) for x in case["raw_ms_per_layer"].values()] == [3] * 4
 
-    monkeypatch.setattr(FakeFlash, "wrong", 0.05)
+    monkeypatch.setattr(fake_cupy, "flash_error", 0.05)
     gates = session.section_attention(**sizes)["gates"]
     assert gates["B"] == "void" and gates["C"] != "void"
+
+
+def test_flash_attention_does_not_start_without_a_raised_limit(monkeypatch):
+    """Run 2 of GPU session 2. Its kernels need more shared memory than CUDA gives by default."""
+    monkeypatch.setattr(sys.modules["cupy_backends.cuda.api"].driver, "funcSetAttribute", lambda *_: None)
+    b = flash.FlashDecode(1, 2, 2, 64, 2, "cpu")
+    q, new = torch.zeros((2, 4, 64), dtype=torch.bfloat16), torch.zeros((2, 2, 64), dtype=torch.bfloat16)
+    tables, lens = torch.tensor([[0], [1]], dtype=torch.int32), torch.zeros(2, dtype=torch.int32)
+    with pytest.raises(RuntimeError, match="shared memory"):
+        b.decode(0, q, new, new, tables, lens, 0.125)
 
 
 def test_gap_section(monkeypatch):
@@ -179,7 +165,7 @@ def test_pressure_section(monkeypatch):
 
     monkeypatch.setattr(session.Hashed, "_choose", flip)
     monkeypatch.setattr(
-        session, "make_engine", lambda c, m, p, **o: c(m, p, backend=CapturedBackend, graphs=False, **o)
+        session, "make_engine", lambda c, m, p, **o: c(m, p, backend=FakeCudaBackend, graphs=False, **o)
     )
     assert session.section_pressure(**sizes)["gates"] == {"G": "failed"}
 
@@ -193,7 +179,8 @@ def test_the_run_is_saved_after_each_section(monkeypatch, tmp_path):
         return tmp_path / Path(name).name
 
     monkeypatch.setattr(gpu_record, "has_gpu", lambda: True)
-    monkeypatch.setattr(gpu_record, "environment", lambda: {"commit": "0" * 40, "dirty_files": [], "vram_bytes": 8e9})
+    monkeypatch.setattr(gpu_record, "environment", lambda: {"files_sha256": "0" * 64, "vram_bytes": 8e9})
+    monkeypatch.setattr(gpu_record, "not_ready", lambda: None)
     monkeypatch.setattr(gpu_record, "save", save)
     monkeypatch.setattr(gpu_record, "ROOT", tmp_path)
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda _: None)
@@ -206,6 +193,14 @@ def test_the_run_is_saved_after_each_section(monkeypatch, tmp_path):
     assert session.main(["--only", "attention,engine"]) == 1
     assert [list(r["sections"]) for r in saved] == [["attention"], ["attention", "engine"]]
     assert "boom" in saved[-1]["sections"]["attention"]["attempts"][0]["error"]
+
+
+def test_a_session_does_not_start_on_battery_or_next_to_another_program(monkeypatch, capsys):
+    monkeypatch.setattr(gpu_record, "has_gpu", lambda: True)
+    monkeypatch.setattr(gpu_record, "environment", lambda: {"files_sha256": "0" * 64, "vram_bytes": 8e9})
+    monkeypatch.setattr(gpu_record, "not_ready", lambda: "the laptop is not on mains power")
+    monkeypatch.setattr(gpu_record, "save", lambda *_: pytest.fail("wrote a result"))
+    assert session.main([]) == 2 and "mains power" in capsys.readouterr().err
 
 
 def test_impossible_power_samples():

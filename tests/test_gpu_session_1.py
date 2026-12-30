@@ -153,7 +153,7 @@ def test_append_kernel_writes_the_last_token_only(slab):
 
 def _fake_cuda(monkeypatch, *, broken: bool = False):
     def add_at(_grid, _block, args):
-        if broken and fake_graph.recording:
+        if broken and fake_graph.capturing():
             raise RuntimeError("operation not permitted when stream is capturing")
         src, dst, offset, by_value, n = args
 
@@ -161,7 +161,7 @@ def _fake_cuda(monkeypatch, *, broken: bool = False):
             at = by_value if by_value >= 0 else int(offset[0])
             dst[at : at + n] = src + 1
 
-        fake_graph.launch(run)
+        fake_graph.launch(run, fake_graph.current_stream())
 
     stream = types.SimpleNamespace(from_external=lambda _: contextlib.nullcontext())
     cupy = types.ModuleType("cupy")

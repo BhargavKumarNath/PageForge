@@ -64,6 +64,7 @@ class Geometry:
         return 2 * 2 * self.layers * self.heads * self.dim * self.page_size
 
     def defines(self, *, out32: bool = False, tags: bool = True, fast: bool = False) -> dict[str, int]:
+        fast = fast and self.dim % 64 == 0  # its threads read 16 bytes at a time
         return {
             "H": self.heads,
             "G": self.group,
@@ -74,6 +75,7 @@ class Geometry:
             "OUT32": int(out32),
             "TAGS": int(tags),
             "FAST": int(fast),
+            "THREADS": 256 if fast else 128,
         }
 
 
@@ -82,8 +84,9 @@ class Backend(abc.ABC):
 
     ``work`` counts launches, uploads and bytes exactly, so tests can gate on them instead of on timings.
 
-    ``out32`` returns fp32 outputs. ``tags=False`` and ``fast=True`` give up the generation check and the bit contract;
-    they exist to measure what those cost.
+    ``fast=True`` computes on the tensor cores and gives up the bit contract: the CPU and the GPU no longer give equal
+    bits. It needs a head_dim that is a multiple of 64, and is ignored otherwise. ``out32`` returns fp32 outputs.
+    ``tags=False`` gives up the generation check, and exists to measure what that costs.
     """
 
     def __init__(self, geometry: Geometry, slots: int, max_pages: int, device: str, **variant: bool) -> None:
@@ -159,7 +162,7 @@ class Backend(abc.ABC):
             return
         if start < 0 or start + n > self.max_pages * g.page_size:
             raise ValueError(f"tokens [{start}, {start + n}) exceed {self.max_pages} pages")
-        s, blocks = self.view, min(-(-2 * g.heads * n // 128), 4096)
+        s, blocks = self.view, min(-(-2 * g.heads * n // self.defines["THREADS"]), 4096)
         args = [s["tables"], s["gens"], self.pool[layer], k, v, s["faults"][slot : slot + 1], self.max_pages, slot]
         self._launch("paged_copy", blocks, [*args, start, n, stride_h // 8, stride_t // 8, int(to_pool)])
         self.work["copy_bytes"] += 2 * 2 * g.heads * n * g.dim
@@ -225,7 +228,7 @@ class CudaBackend(Backend):
             # Convert on torch's stream. On any other one, DLPack makes the streams wait for each other, and CUDA
             # does not allow that while a graph is captured.
             raw = [_as_cupy(a) if isinstance(a, torch.Tensor) else kinds[type(a)](a) for a in args]
-            self._kernel[name]((blocks,), (128,), raw)
+            self._kernel[name]((blocks,), (self.defines["THREADS"],), raw)
         self.work["launches"] += 1
 
 
@@ -292,6 +295,8 @@ def host_library(defines: tuple[tuple[str, int], ...]) -> _Library:
     flags = ["-std=c++20", "-O3", "-ffp-contract=off", "-fno-strict-aliasing", "-shared", "-fPIC", "-pthread"]
     if platform.machine() in ("x86_64", "AMD64"):
         flags.append("-march=x86-64-v3")  # fused multiply-add and half conversions in hardware
+    if os.name == "nt":
+        flags.append("-static")  # Python on Windows does not look for the compiler's runtime DLLs on PATH
     flags += os.environ.get("PAGEFORGE_HOST_CXXFLAGS", "").split()
     text = "#define PF_HOST 1\n" + "".join(f"#define {k} {v}\n" for k, v in defines) + source() + _HOST_EXPORTS
     key = hashlib.sha256("\0".join([cxx, *flags, text]).encode()).hexdigest()[:20]
@@ -305,7 +310,11 @@ def host_library(defines: tuple[tuple[str, int], ...]) -> _Library:
             done = subprocess.run([cxx, *flags, str(cpp), "-o", str(so)], capture_output=True, text=True)
             if done.returncode:
                 raise RuntimeError(f"{cxx} failed:\n{done.stderr}")
-            os.replace(so, library)
+            try:
+                os.replace(so, library)
+            except PermissionError:  # on Windows, when another thread or process was first and has loaded its own
+                if not library.exists():
+                    raise
     return _Library(library)
 
 

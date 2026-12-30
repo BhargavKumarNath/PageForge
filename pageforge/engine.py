@@ -9,6 +9,7 @@ One thread calls ``step``. Other threads may call ``add`` and ``cancel``: every 
 
 from __future__ import annotations
 
+import contextlib
 import struct
 import time
 from dataclasses import dataclass
@@ -84,7 +85,8 @@ class Engine:
     request when another one starts. ``swap_bytes``: host memory for preempted requests.
 
     ``exact`` makes the result of a request independent of the load: it is always computed in the same pieces and at the
-    same batch size. That costs prefix sharing below the size of a chunk, and speed at small batches.
+    same batch size, and by the kernel build whose bits the CPU can check. That costs prefix sharing below the size of a
+    chunk, speed at small batches, and on models with many query heads per KV head much of the kernel's speed.
 
     ``cost`` skips the calibration and sets the costs of copying a page, prefilling a token and decoding one.
     ``poison`` fills new pages with NaN.
@@ -114,7 +116,7 @@ class Engine:
         g = self.geometry = Geometry.for_model(model.config, pages, page_size, model.dtype)
         make = backend or (CudaBackend if model.device.type == "cuda" else HostBackend)
         max_pages = -(-max_tokens // page_size)
-        self.backend = make(g, slots, max_pages)
+        self.backend = make(g, slots, max_pages, fast=not exact)
         self.scheduler = Scheduler(
             pages=pages,
             page_size=page_size,
@@ -285,11 +287,23 @@ class Engine:
         graph = self._graphs.get((size, sampled))
         if graph is None:
             self._decode_body(size, sampled)  # compiles kernels and fills caches outside the capture
-            graph = self._graphs[size, sampled] = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=self._graph_memory):
-                self._decode_body(size, sampled)
+            graph = self._graphs[size, sampled] = self._capture(size, sampled)
         graph.replay()
         self.backend.work["replays"] += 1
+
+    def _capture(self, size: int, sampled: bool) -> torch.cuda.CUDAGraph:
+        graph, stream = torch.cuda.CUDAGraph(), torch.cuda.current_stream()
+        try:
+            with torch.cuda.graph(graph, pool=self._graph_memory):
+                self._decode_body(size, sampled)
+        except BaseException:
+            # When CUDA has given up the capture, torch raises before it puts its stream back. The error also stays
+            # behind for the next kernel launch to report, so launch one that does nothing.
+            torch.cuda.set_stream(stream)
+            with contextlib.suppress(RuntimeError):
+                self._next.add_(0)
+            raise
+        return graph
 
     def _decode_body(self, size: int, sampled: bool) -> None:
         view = self.backend.view

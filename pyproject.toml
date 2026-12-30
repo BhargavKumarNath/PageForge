@@ -8,6 +8,15 @@ version = "0.3.0"
 description = "PageForge: paged KV-cache memory manager for LLM inference (Rust allocator, CUDA kernels, transformers cache)"
 readme = "README.md"
 license = "MIT"
+authors = [{ name = "Bhargav Kumar Nath" }]
+keywords = ["llm", "inference", "kv-cache", "paged-attention", "cuda", "rust"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
@@ -27,6 +36,11 @@ cu13 = [
     # The CUDA headers that CuPy's NVRTC compiles against. torch brings them on Linux but not on Windows.
     "nvidia-cuda-runtime>=13.0,<13.1",
 ]
+
+[project.urls]
+Homepage = "https://page-forge-five.vercel.app/"
+Repository = "https://github.com/BhargavKumarNath/PageForge"
+Changelog = "https://github.com/BhargavKumarNath/PageForge/blob/main/CHANGELOG.md"
 
 [project.scripts]
 pageforge = "pageforge.cli:app"

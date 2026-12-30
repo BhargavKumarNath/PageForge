@@ -1,203 +1,39 @@
 # PageForge
 
+[![CI](https://github.com/BhargavKumarNath/PageForge/actions/workflows/ci.yml/badge.svg)](https://github.com/BhargavKumarNath/PageForge/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **Paged KV-cache for LLM inference: a Rust allocator and scheduler, an attention kernel that reads pages in place, and a continuous batching engine for `transformers` models.**
 
-**[Live dashboard](https://page-forge-five.vercel.app/)** · [CI](.github/workflows/ci.yml) · numbers below come from [`benchmarks/results/`](benchmarks/results/)
+A language model keeps a key and a value for every token it has read. Many servers reserve room for the longest possible request up front, and most of it stays empty. PageForge hands the memory out in small pages as each request grows. It is a from-scratch implementation of the core idea behind [vLLM's PagedAttention](https://arxiv.org/abs/2309.06180).
 
-A from-scratch implementation of the core idea behind [vLLM's PagedAttention](https://arxiv.org/abs/2309.06180). Instead of reserving a KV-cache for `max_seq_len` tokens per sequence up front, sequences take fixed-size *pages* from a shared pool as they grow and hand them back when they finish.
+[![The dashboard: two simulated memory pools side by side](docs/images/dashboard.png)](https://page-forge-five.vercel.app/)
 
-There are two ways in:
+**[Open the dashboard](https://page-forge-five.vercel.app/)** for an interactive explanation of the system and every result.
 
-- **`Engine`** (new in 0.3): many requests at once, with prefix sharing, and swap or recompute when memory runs out. **It has not run on a GPU yet.** Its tests run on the CPU, with the same kernel source.
-- **`PagedKVCache`**: a drop-in `transformers` cache for one sequence. Everything measured below is this one.
+## Results
 
-Measured on an RTX 4070 Laptop GPU with GPT-2 small (fp16), on 2026-11-10:
+Measured on one RTX 4070 Laptop GPU (8 GB), unless labelled.
 
 | | Result |
 |---|---|
-| Capacity | About **1.8x** the sequences of a static 512-token layout in the same 302 MB, with mixed lengths of 16 to 512 tokens. Best case, when every sequence is short (59 tokens): 128 vs 15, or 8.5x |
-| Correctness | Logits **bit-identical** to Hugging Face `DynamicCache` (max abs diff **0.0**, 4 prompts x 50 greedy steps) |
-| Cost | Decode step P50 **+21%** over `DynamicCache` on GPT-2 (3.41 to 4.11 ms) with fused scatter (the default). TinyLlama 1.1B: +28%, but without fused scatter, see [below](#gpu-session-1) |
-| Memory | 32 sequences at decode step 50 hold **75.5 MB** of pages, against 604.2 MB pre-allocated and 69.6 MB in `DynamicCache` |
+| Capacity | **1.8x** the requests of a static 512-token layout in the same memory, with mixed lengths of 16 to 512 tokens. Best case, all requests short: 8.5x |
+| Kernel | 0.96x to 1.01x the time of FlashAttention's decode kernel in batches of 8 and 32, with pages of 16 tokens instead of 256 |
+| Decode step | 15.5 ms at batch 32 on Qwen3-0.6B, which is 0.88 of the bandwidth floor (modelled) |
+| Memory pressure | With half of the KV memory they want, all requests complete. With `exact=True`, 0 of 2,371 rows of logits differ from a run without pressure |
+| Isolation | A stale block table entry is refused by the kernel. The check costs at most 0.5% in batches |
 
-**GPU status: unverified.** These numbers predate the 2.0 work. All 67 GPU tests passed on 2026-12-29 (commit `fa8a12c`), but the code has changed since. `python benchmarks/gpu_record.py` reports whether the last GPU test run still matches the code.
+**What did not work:** equal bits on CPU and GPU were meant to cost at most 5%. They take up to 2.2x the kernel's time on TinyLlama, so they are a mode and not the default. For a single sequence the kernel takes 1.6x to 3.5x as long as FlashAttention's. All results, limits and failed goals: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-What comes next, and why: [`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md). What changed: [`CHANGELOG.md`](CHANGELOG.md).
+## Documentation
 
----
-
-## The engine
-
-```
-requests -> Scheduler (Rust) -> one step of work -> Backend -> commit, or abort and nothing changed
-            pages, tables,       decode batch,      Cuda: NVRTC kernels, CUDA graphs
-            prefix index         prompt chunk,      Host: the same kernel source, compiled for the CPU
-                                 swap
-```
-
-- **Attention reads pages in place.** One launch per layer stores the new token and attends over all of a sequence's pages. No gather, no concatenation. A decode step makes one upload, and tests count both exactly.
-- **CPU and GPU should give the same bits.** `paged.cu` compiles with NVRTC and with a C++ compiler, uses only correctly rounded operations, and adds in a fixed order. 32 golden hashes are in the repository. That the 4070 gives them too is **not confirmed yet**.
-- **A stale block table entry cannot leak another request's memory.** Each entry carries its page's generation, and the kernel checks it. On a mismatch the request fails. All 275 injected faults were caught (measured, CPU). It does not catch a stale entry to a page that is still in use, see [the plan](docs/PAGEFORGE_2_PLAN.md#f-generation-tagged-pages-n1).
-- **Twice more KV than fits is fine.** Every request completes. With `exact=True` every logit has the same bits as in an uncontended run (measured on the CPU with tiny models).
-
-None of these ideas is new. The plan lists [who had them first](docs/PAGEFORGE_2_PLAN.md#2-research-findings). What is still open, and how it will be decided: [GPU session 2](benchmarks/GPU_SESSION_2_PROTOCOL.md).
-
-## Version 0.2: sweeps, fused scatter, a second model, vLLM
-
-Protocol written first: [`benchmarks/PHASE4_PROTOCOL.md`](benchmarks/PHASE4_PROTOCOL.md). Script: `benchmarks/phase4.py`; numbers: `benchmarks/results/phase4.json` and `vllm_gpt2.json`.
-
-**Page size** (302 MB budget, GPT-2 geometry, 20 random arrival orders, lengths 16 to 512): sequences admitted 29.1 / 28.8 / 28.0 / 26.9 for page size 8 / 16 / 32 / 64 (sd about 2.6), i.e. 1.82x to 1.68x the static 512-token layout; internal waste 1.2% / 2.6% / 5.2% / 10.0%; gather 226 / 221 / 197 / 197 GB/s. Decode latency is the same at every page size (paged overhead +86% to +87%). Pool size from 128 to 2048 pages gives 1.68x to 1.83x static at every size. The earlier "128 vs 15 sequences" figure is a best case; with mixed lengths the gain is about 1.8x.
-
-**Fused scatter** (one kernel launch for all layers per decode step, pointers passed by value): GPT-2 paged decode p50 6.37 ms to 4.11 ms against 3.41 ms for HF DynamicCache, overhead +87% to +21%, a 76% smaller gap (trial range 0.62 to 0.75 ms). TinyLlama 1.1B (22 layers, 4 KV heads, GQA): 10.69 ms dynamic, 14.68 ms paged, 13.70 ms fused (+37% to +28%). Logits are bit-identical to DynamicCache for both models (max abs difference 0.0, 4 prompts x 50 steps).
-
-**Correction.** The remaining gap was 0.70 ms on GPT-2 but 3.14 ms on TinyLlama. GPU session 1 found why the two are not comparable: fused scatter never ran on TinyLlama, so its "fused" figure is the per-layer path with the scatters moved to the end of the step. Fixed, not yet re-measured.
-
-**vLLM** (0.33.0, isolated environment, GPT-2 fp16, batch 1, CUDA graphs on, `gpu_memory_utilization=0.5`): 1.35 ms per token (12 trials of (101 tokens minus 1 token) / 100, range 1.34 to 1.56). **Do not read this as a ratio against the PageForge numbers.** The two runs used different prompts, and vLLM was timed by wall clock over whole requests while PageForge was timed per step with CUDA events. vLLM also replays a captured CUDA graph with its own attention kernels, where PageForge runs eagerly through HF. It is not the floor for this GPU either: streaming GPT-2's weights once at the measured 225 GB/s takes about 1.10 ms (modelled). A comparison with the same prompts and the same clock is still to be run.
-
-## GPU session 1
-
-2026-12-29, two runs, native Windows 11, driver 621.24. Protocol, all results and deviations: [`benchmarks/GPU_SESSION_1_PROTOCOL.md`](benchmarks/GPU_SESSION_1_PROTOCOL.md#results). Measured, run 1 / run 2:
-
-- **Correctness:** logits bit-identical to `DynamicCache` on Qwen3-0.6B up to 4096 tokens and TinyLlama up to 1900.
-- **Pool layout:** one slab per layer reads KV in 0.56x to 0.63x the time of today's layout for batches of 8 and 32, and 1.06x for a single 4096-token sequence. PageForge 2.0 uses slabs.
-- **CUDA graphs:** CuPy kernels replay inside `torch.cuda.graph`. Launching 100 kernels costs 1.5 ms of host time eagerly and 0.02 ms replayed.
-- **Cost:** GPT-2 +24% / +18% over `DynamicCache`, TinyLlama +33% / +32%, Qwen3-0.6B about 8 ms on 33 ms, flat from 1k to 4k tokens. The TinyLlama and Qwen3 figures are for the per-layer fallback.
-- Absolute step times are 1.7x to 1.9x the November ones, `DynamicCache` included (TinyLlama 19 ms, 10.69 ms then). OS, driver and torch all differ and the cause was not isolated, so compare overheads, not milliseconds.
-
-## Project history
-
-This repo started as **SymboLR**, a genetic-programming engine in Rust that used MAP-Elites search to evolve symbolic learning-rate formulas of the form `lr = f(t, g, Δl)`. The search found formulas, but they gamed the proxy: the synthetic training tasks were easy enough that any learning rate in `[0.01, 10.0]` worked, so the system picked high-LR formulas that converged fast on proxies and fell apart on real training runs. I could not close that proxy-to-real gap without solving the original problem, so I pivoted to a problem with ground truth I can measure on hardware. Same stack (Rust, CUDA, PyTorch, PyO3), different problem: PageForge.
-
-The first PageForge source tree was lost in a machine migration before it was pushed; only the dashboard survived. Everything in `pageforge-rs/`, `pageforge/` and `tests/` was rebuilt and every number re-measured. Numbers from the first version are not quoted anywhere.
-
----
-
-## Problem
-
-A KV-cache stores, for every generated token, a key and a value vector per layer per head. For GPT-2 small in fp16:
-
-```
-2 (K+V) × 12 layers × 12 heads × 64 dims × 2 bytes = 36,864 bytes per token
-```
-
-A server that pre-allocates `max_seq_len = 512` tokens per sequence (what `transformers.StaticCache` does, and what fixed-slot servers do) commits **18.9 MB per sequence** (measured) at the first token, whether the sequence ends after 10 tokens or 500. Most of that memory is never written.
-
-Hugging Face's default `DynamicCache` does not pre-allocate: it grows with `torch.cat` every step. Its byte count is close to PageForge's (69.6 MB vs 75.5 MB for the 32-sequence case above, measured). What paging adds over it is a **fixed, shared pool** with an allocator that can admit, bound and recycle sequences, which is what a server needs to schedule many requests in a known amount of memory.
-
-## Design of the cache
-
-```
-Forward pass:      reserve(seq 0, 9 tokens)   → step 0 may write [page 3]
-Work queued:       submit(step 0)             → fence 1
-Pass succeeded:    commit(step 0)             → seq 0 has 9 tokens   (abort: nothing changed)
-8 tokens later:    reserve(seq 0, 1 token)    → [page 3, page 7]
-Sequence ends:     free_seq(0)                → pages 3, 7 in quarantine
-GPU passes fence:  retire(fence)              → pages 3, 7 free again (reuse, FIFO)
-```
-
-```
-transformers model
-    │  past_key_values=PagedKVCache(pool)        pageforge/cache.py
-    ▼
-PagedKVCache (DynamicCache subclass, one per sequence)
-    ├── layer 0 update: open a step, reserve pages, gather all layers' history (2 kernel calls)
-    ├── each layer:     return cat(past, new)
-    └── last layer:     scatter every layer's new tokens (1 kernel call), commit the step
-    │
-PagedPool                                         pageforge/pool.py
-    ├── _pageforge.PageForge  (Rust, PyO3)        pageforge-rs/src/
-    │     pool.rs:  refcounts, FIFO free list, quarantine behind fences
-    │     core.rs:  sequences, block tables, reserve → submit → commit | abort
-    └── pool_k, pool_v: (n_pages, page_size, n_layers × n_heads, head_dim)  fp16 / bf16
-            │
-            ▼
-    paged_copy kernel (CuPy RawKernel, NVRTC)     pageforge/kernels/kv_cache.py
-```
-
-**Decisions and why**
-
-- **All layers in one pool row.** A token's K for every layer and head sits in one contiguous row, so a decode step gathers the whole history with 2 kernel calls instead of 2 × n_layers.
-- **One kernel for every copy.** Gather, scatter, scatter-at-offset and per-layer scatter are all "copy rows between a dense tensor and paged rows, optionally into a column slice". One kernel handles both directions, using 16-byte vector loads when widths and offsets are multiples of 8 fp16 values and 2-byte loads otherwise. It copies raw 16-bit words, so fp16 and bf16 work alike.
-- **CuPy RawKernel instead of a PyTorch C++ extension.** NVRTC compiles at runtime, so there is no host-compiler toolchain to match. Tensors cross over with DLPack (zero-copy), and kernels launch on torch's current stream, so no extra synchronisation is needed.
-- **Every forward pass is a transaction.** Lengths and block tables change only at commit, so a pass that dies half-way leaves no trace. Running out of pages raises `MemoryError` and reserves nothing, so a scheduler can try to admit a request and back off cleanly.
-- **Freed pages wait for the GPU.** A page that a queued kernel may still read is not reused until the fence of that work has passed. The fence is a CUDA event per forward pass. A full pool waits for the oldest event before it gives up.
-- **The core is Rust with no dependencies, no Python and no CUDA.** That is what lets it run ten million steps in a simulator in seconds, and be model-checked. The PyO3 wrapper is a feature flag.
-- **Exact parity as the correctness bar.** `update()` returns the same `cat(past, new)` tensors `DynamicCache` does, so attention sees identical inputs and the logits match to the bit. Tests assert `== 0.0`, not a tolerance.
-
-Limits of `PagedKVCache`: one sequence per cache object (batch size 1), no `crop`, beam search or sliding-window layers, and attention runs on a gathered contiguous copy. The engine has none of these.
-
----
-
-## Performance
-
-All numbers: RTX 4070 Laptop GPU (sm_89, 8 GB), driver 595.99, PyTorch 2.14 (CUDA 13.0), CuPy 14.2, transformers 5.17, GPT-2 small fp16, page size 16. Reproduce with `uv run python benchmarks/run_benchmarks.py`; raw output in [`benchmarks/results/results.json`](benchmarks/results/results.json).
-
-### Capacity and memory
-
-| Measurement | Static pre-alloc (512) | PageForge | |
-|---|---|---|---|
-| Sequences that fit in a 302 MB KV budget, lengths uniform in 16 to 512 (mean of 20 orders) | 16 | 28.8 | **1.8×** |
-| Same budget, each sequence stopped at 59 tokens (best case) | 15 | 128 | 8.5× |
-| KV memory held by 32 sequences at decode step 50 | 604.2 MB | 75.5 MB | 8.0× |
-| Same 32 sequences in HF `DynamicCache` | | | 69.6 MB |
-
-The mixed-length row runs the real allocator on random lengths until it is full. The best-case row admits real GPT-2 sequences until `MemoryError`, against the measured bytes of one `StaticCache(max_cache_len=512)`. "MB held" excludes the per-step gather scratch. The advantage depends on sequence length: it is largest for short sequences and shrinks as they approach the reservation.
-
-### Latency
-
-| Cache | P50 | P99 |
-|---|---|---|
-| HF `DynamicCache` | 3.79 ms | 5.87 ms |
-| PageForge `PagedKVCache`, per-layer scatter | 7.14 ms | 10.31 ms |
-| Overhead | **+88%** | **+75%** |
-
-Batch 1, 9-token prompt, 6 trials × 100 decode steps (10 warm-up each), CUDA events, trial order alternated. This is the older per-layer path (`fused_scatter=False`). The default fused path is measured in [the 0.2 sweeps](#version-02-sweeps-fused-scatter-a-second-model-vllm).
-
-**Where the overhead goes** (`uv run python benchmarks/profile_decode.py`, [`results/profile.json`](benchmarks/results/profile.json)): GPU busy time per decode step is the same for both caches, 1.75 ms paged vs 1.79 ms `DynamicCache`, even though the paged step launches 27 more kernels (2 gathers, 24 per-layer scatters, one page-table upload). The difference is on the CPU: the paged update path spends **3.3 ms of host time per step** in Python and CuPy launch code, which matches the 3.35 ms P50 gap. At batch 1, GPT-2 decode is launch-bound for both caches, so the fix is fewer, cheaper launches, not faster kernels.
-
-### Kernels and allocator
-
-| | Measured |
+| | |
 |---|---|
-| `gather_kv`, 2,048 tokens, all 144 layer-heads, random page order | **225 GB/s** (a plain device-to-device copy of the same bytes: 225 GB/s) |
-| `scatter_kv_layer`, 2,048 tokens, one layer | 84 GB/s (1.5 KB strided writes per token) |
-| Rust allocator through the Python bindings, before 0.3 | 34.9M pages/s (500 cycles × 16 sequences × 8 pages, 0 leaks) |
-
-GB/s counts bytes read plus written.
-
----
-
-## Tests
-
-Every test is **passed**, **failed** or **not run**. A test that needs a GPU and did not get one is not run, never passed.
-
-```bash
-uv run pytest                              # ends with "status: N passed, N failed, N not run"
-uv run python benchmarks/record_tests.py   # all suites; on the GPU machine, also records the results
-uv run python benchmarks/gpu_record.py     # does the recorded GPU run match this code?
-```
-
-| Suite | What it checks | GPU |
-|---|---|---|
-| `pageforge-rs` (`cargo test`) | Core, scheduler and prefix index rules, the four audited defects, linear-time free, and random call sequences whose every reply must match a naive reference model | no |
-| `pageforge-rs/sim` (`cargo run --release -p pageforge-sim`) | Core, scheduler and prefix index under random device timing and injected faults; see below | no |
-| `cargo kani` | Proofs that no operation breaks the page rules, from any valid state of a three-page pool | no |
-| `cargo mutants` | Changes the Rust code in every way it can think of and fails if the tests miss one | no |
-| `tests/test_allocator.py`, `tests/test_pool.py` | The bindings, and pages waiting for (stand-in) CUDA events | no |
-| `tests/test_cache_cpu.py` | `PagedKVCache` in tiny GPT-2 and Llama models, with CPU stand-ins for the kernels: logits identical to `DynamicCache`, failed forwards retried, no aliasing, no leaks | no |
-| `tests/test_paged.py` | The decode kernel on the CPU: fp64 reference, golden hashes, stale entries, any thread order, sanitizers, NVRTC for sm_89 | no |
-| `tests/test_engine.py` | The engine on the CPU with tiny GPT-2, Llama and Qwen3 models: logits, sharing, failures at every point, twice more KV than fits, replayed graphs | no |
-| `tests/test_gpu_session_1.py`, `tests/test_gpu_session_2.py`, `tests/test_flash.py` | Rehearsals of the GPU sessions, and the FlashAttention baseline's parameters | no |
-| `tests/test_cli.py`, `tests/test_gpu_record.py` | CLI output is computed, CPU runs cannot overwrite GPU results | no |
-| `tests/test_kernels.py`, `tests/test_fused_scatter.py` | The real CUDA kernels, bit for bit | yes |
-| `tests/test_cache.py` | GPT-2 logits identical to `DynamicCache` over 50 steps, `model.generate()` parity, interleaving, reuse | yes |
-| `tests/test_paged_gpu.py`, `tests/test_engine_gpu.py` | Golden hashes, stale entries, graphs against eager execution, and the engine under pressure and out of memory, on the GPU | yes |
-
-**Simulator.** The device has several streams, and its memory records which request, step, position and layer wrote each slot, so any wrong read is caught when it happens. Faults: a pass that dies after any layer, a full pool, cancellation at any moment, late fences, failed swaps, and prefix hashes cut to 4 bits so that they collide. A violation prints the command that replays it from its seed. Planted bugs check that the simulator notices.
-
-A complete run on the GPU machine writes `benchmarks/results/gpu_attestation.json`: commit, device, driver and a hash of every GPU-relevant file. When one of those files changes, CI reports "GPU unverified" and the release gate fails until the GPU tests run again.
-
----
+| [Architecture](docs/ARCHITECTURE.md) | How it works, from a request to the bytes on the GPU |
+| [Design decisions](docs/DESIGN_DECISIONS.md) | Why it is built this way, what was rejected, known limits, prior art |
+| [Benchmarks](docs/BENCHMARKS.md) | All measurements, how they were made, and how to repeat them |
+| [Contributing](docs/CONTRIBUTING.md) | Setup, checks and rules |
+| [Changelog](CHANGELOG.md) | What changed |
 
 ## Setup
 
@@ -211,11 +47,11 @@ uv run pytest
 
 This also builds the Rust extension. Benchmarks: `uv run python benchmarks/run_benchmarks.py` writes `benchmarks/results/results.json`, on a GPU only.
 
-Dashboard: `cd dashboard && npm install && npm run dev`. It reads the JSON files the benchmark scripts copy into `dashboard/lib/measured/`.
-
----
+Dashboard: `cd dashboard && npm ci && npm run dev`. It reads the JSON files the benchmark scripts copy into `dashboard/lib/measured/`. After a GPU session, run `python benchmarks/export_dashboard.py`.
 
 ## Usage
+
+There are two ways in. `Engine` runs many requests at once, with prefix sharing, and swap or recompute when memory runs out. `PagedKVCache` is a drop-in `transformers` cache for one sequence.
 
 ### Engine
 
@@ -302,8 +138,6 @@ with cache.step():
 
 Pages go back to the pool on `free()`, or when the cache is dropped.
 
----
-
 ## CLI
 
 ```bash
@@ -319,14 +153,75 @@ pageforge demo                         # animated view of the allocator
 
 `demo` and the `pool` commands run the real Rust allocator and need no GPU. Output says whether a figure is measured or modelled.
 
----
+## Problem
 
-## Roadmap
+A KV-cache stores, for every generated token, a key and a value vector per layer per head. For GPT-2 small in fp16:
 
-[`docs/PAGEFORGE_2_PLAN.md`](docs/PAGEFORGE_2_PLAN.md) is the plan, with the evidence for each step and the results that would change it. Built: transactional core and simulator, attention that reads pages directly, continuous batching with prefix sharing, swap under memory pressure. Next: their confirmation on the GPU, which also decides whether to read shared prefixes only once per batch.
+```
+2 (K+V) × 12 layers × 12 heads × 64 dims × 2 bytes = 36,864 bytes per token
+```
 
----
+A server that pre-allocates `max_seq_len = 512` tokens per sequence (what `transformers.StaticCache` does, and what fixed-slot servers do) commits **18.9 MB per sequence** (measured) at the first token, whether the sequence ends after 10 tokens or 500. Most of that memory is never written.
+
+Hugging Face's default `DynamicCache` does not pre-allocate: it grows with `torch.cat` every step. Its byte count is close to PageForge's (69.6 MB vs 75.5 MB for the 32-sequence case above, measured). What paging adds over it is a **fixed, shared pool** with an allocator that can admit, bound and recycle sequences, which is what a server needs to schedule many requests in a known amount of memory.
+
+## The engine
+
+```
+requests -> Scheduler (Rust) -> one step of work -> Backend -> commit, or abort and nothing changed
+            pages, tables,       decode batch,      Cuda: NVRTC kernels, CUDA graphs
+            prefix index         prompt chunk,      Host: the same kernel source, compiled for the CPU
+                                 swap
+```
+
+- **Attention reads pages in place.** One launch per layer stores the new token and attends over all of a sequence's pages. No gather, no concatenation. A decode step makes one upload, and tests count both exactly.
+- **As fast as FlashAttention's decode kernel in batches,** with pages of 16 tokens instead of 256: 0.96x to 1.01x its time for batches of 8 and 32 on Qwen3 and TinyLlama. This build uses the GPU's tensor cores. A single sequence takes 1.6x to 3.5x as long as FlashAttention's.
+- **An exact build gives the same bits on CPU and GPU.** `paged.cu` compiles with NVRTC and with a C++ compiler. The exact build uses only correctly rounded operations and adds in a fixed order. 32 golden hashes are in the repository, and the 4070 gives all of them. `Engine(exact=True)` and the tests use it. It costs 1% to 2% of the kernel's time on Qwen3 but takes 1.8x to 2.2x as long on TinyLlama, so it is not the default.
+- **A stale block table entry cannot leak another request's memory.** Each entry carries its page's generation, and the kernel checks it. On a mismatch the request fails. All injected faults were caught, in both builds and on both devices. In batches the check costs at most 0.5% of the kernel's time. It does not catch a stale entry to a page that is still in use, see [known limits](docs/DESIGN_DECISIONS.md#known-limits).
+- **Twice more KV than fits is fine.** Every request completes. With `exact=True` every logit has the same bits as in an uncontended run (measured on the 4070 with Qwen3-0.6B and half of the KV memory it wants). Without it, results can depend on the load: 9 of 24 requests got other tokens than in the exact run.
+
+None of these ideas is new. See [who had them first](docs/DESIGN_DECISIONS.md#prior-art).
+
+## Tests
+
+Every test is **passed**, **failed** or **not run**. A test that needs a GPU and did not get one is not run, never passed.
+
+```bash
+uv run pytest                              # ends with "status: N passed, N failed, N not run"
+uv run python benchmarks/record_tests.py   # all suites; on the GPU machine, also records the results
+uv run python benchmarks/gpu_record.py     # does the recorded GPU run match this code?
+```
+
+| Suite | What it checks | GPU |
+|---|---|---|
+| `pageforge-rs` (`cargo test`) | Core, scheduler and prefix index rules, the four audited defects, linear-time free, and random call sequences whose every reply must match a naive reference model | no |
+| `pageforge-rs/sim` (`cargo run --release -p pageforge-sim`) | Core, scheduler and prefix index under random device timing and injected faults; see below | no |
+| `cargo kani` | Proofs that no operation breaks the page rules, from any valid state of a three-page pool | no |
+| `cargo mutants` | Changes the Rust code in every way it can think of and fails if the tests miss one | no |
+| `tests/test_allocator.py`, `tests/test_pool.py` | The bindings, and pages waiting for (stand-in) CUDA events | no |
+| `tests/test_cache_cpu.py` | `PagedKVCache` in tiny GPT-2 and Llama models, with CPU stand-ins for the kernels: logits identical to `DynamicCache`, failed forwards retried, no aliasing, no leaks | no |
+| `tests/test_paged.py` | Both builds of the decode kernel on the CPU, with an emulated tensor core: fp64 reference, golden hashes, stale entries, any thread order, sanitizers (in CI, not run on the laptop), NVRTC for sm_89 | no |
+| `tests/test_engine.py` | The engine on the CPU with tiny GPT-2, Llama and Qwen3 models: logits, sharing, failures at every point, twice more KV than fits, replayed graphs | no |
+| `tests/test_gpu_session_1.py` to `tests/test_gpu_session_5.py`, `tests/test_flash.py` | Rehearsals of the GPU sessions with the real launch code and a stand-in for CuPy, and the FlashAttention baseline's parameters | no |
+| `tests/test_cli.py`, `tests/test_gpu_record.py`, `tests/test_export_dashboard.py` | CLI output is computed, CPU runs cannot overwrite GPU results, the dashboard shows the newest ones | no |
+| `tests/test_kernels.py`, `tests/test_fused_scatter.py` | The real CUDA kernels, bit for bit | yes |
+| `tests/test_cache.py` | GPT-2 logits identical to `DynamicCache` over 50 steps, `model.generate()` parity, interleaving, reuse | yes |
+| `tests/test_paged_gpu.py`, `tests/test_engine_gpu.py` | Golden hashes, the fast build against fp64, stale entries, graphs against eager execution, and the engine under pressure and out of memory, on the GPU | yes |
+
+**Simulator.** The device has several streams, and its memory records which request, step, position and layer wrote each slot, so any wrong read is caught when it happens. Faults: a pass that dies after any layer, a full pool, cancellation at any moment, late fences, failed swaps, and prefix hashes cut to 4 bits so that they collide. A violation prints the command that replays it from its seed. Planted bugs check that the simulator notices.
+
+The last complete run on the GPU was on 2026-12-30: 154 of 154 GPU tests passed. Such a run writes `benchmarks/results/gpu_attestation.json`: commit, device, driver and a hash of every GPU-relevant file, so it also names code that is not committed. When one of those files changes, CI reports "GPU unverified" and the release gate fails until the GPU tests run again.
+
+## Project history
+
+This repo started as **SymboLR**, a genetic-programming engine in Rust that used MAP-Elites search to evolve symbolic learning-rate formulas of the form `lr = f(t, g, Δl)`. The search found formulas, but they gamed the proxy: the synthetic training tasks were easy enough that any learning rate in `[0.01, 10.0]` worked, so the system picked high-LR formulas that converged fast on proxies and fell apart on real training runs. I could not close that proxy-to-real gap without solving the original problem, so I pivoted to a problem with ground truth I can measure on hardware. Same stack (Rust, CUDA, PyTorch, PyO3), different problem: PageForge.
+
+The first PageForge source tree was lost in a machine migration before it was pushed; only the dashboard survived. Everything in `pageforge-rs/`, `pageforge/` and `tests/` was rebuilt and every number re-measured. Numbers from the first version are not quoted anywhere.
 
 ## Reference
 
 Kwon, W. et al. (2023). **Efficient Memory Management for Large Language Model Serving with PagedAttention.** SOSP '23. [arXiv:2309.06180](https://arxiv.org/abs/2309.06180)
+
+## License
+
+[MIT](LICENSE). The FlashAttention kernels in `benchmarks/flash/` have [their own license](benchmarks/flash/LICENSE).

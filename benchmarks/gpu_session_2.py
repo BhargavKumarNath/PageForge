@@ -74,7 +74,7 @@ ATTENTION_GATES = {"B": ("paged", "flash", 1.10), "C": ("paged", "fast", 1.05), 
 class AttentionBench:
     """The same random KV in our pool and in FlashAttention's, and one decode step per layer on top of it."""
 
-    def __init__(self, heads: int, group: int, dim: int, batch: int, tokens: int, layers: int = 4) -> None:
+    def __init__(self, heads: int, group: int, dim: int, batch: int, tokens: int, layers=4, variants=OURS) -> None:
         self.batch, self.tokens, self.layers, self.scale = batch, tokens, layers, dim**-0.5
         random = torch.Generator(s1.DEVICE).manual_seed(0)
         shuffle = torch.Generator().manual_seed(0)
@@ -90,7 +90,7 @@ class AttentionBench:
         self.pages, self.flash_pages = table(16), table(flash.PAGE)
         g = Geometry(layers, heads, group, dim, 16, self.pages.numel())
         self.ours: dict[str, Backend] = {}
-        for name, variant in OURS.items():
+        for name, variant in variants.items():
             b = self.ours[name] = BACKEND(g, batch, self.pages.shape[1], **variant)
             b.pool = self.ours["paged"].pool
             b.view["rows"][:] = torch.arange(batch)
@@ -154,29 +154,35 @@ def capture(work) -> tuple[torch.cuda.CUDAGraph, list]:
     return graph, kept
 
 
-def section_attention(rounds=20, passes=10, geometries=None, cases=None) -> dict:
+def replay_times(graphs: dict, rounds: int, layers: int) -> dict[str, list[float]]:
+    """Milliseconds per layer of each graph in each round. One more round comes first and is not counted."""
+    raw: dict[str, list[float]] = {name: [] for name in graphs}
+    for i in range(rounds + 1):
+        for name in s1.rotated(list(graphs), i):
+            begin, end = s1.make_event(), s1.make_event()
+            begin.record()
+            graphs[name].replay()
+            end.record()
+            s1.synchronize()
+            if i:
+                raw[name].append(begin.elapsed_time(end) / layers)
+    return raw
+
+
+def section_attention(rounds=20, passes=10, geometries=None, cases=None, variants=OURS, gates=ATTENTION_GATES) -> dict:
     out: dict = {"setup": {"rounds": rounds, "passes": passes, "layers": 4}, "cases": {}}
     for model, geometry in (geometries or GEOMETRIES).items():
         for (batch, tokens), decides in (cases or CASES).items():
             s1.release_memory()
-            bench = AttentionBench(*geometry, batch, tokens)
-            names = [*OURS, "flash"]
+            bench = AttentionBench(*geometry, batch, tokens, variants=variants)
+            names = [*variants, "flash"]
 
             graphs = {name: capture(functools.partial(bench.steps, name, passes)) for name in names}
-            raw: dict[str, list[float]] = {name: [] for name in names}
-            for i in range(rounds + 1):
-                for name in s1.rotated(names, i):
-                    begin, end = s1.make_event(), s1.make_event()
-                    begin.record()
-                    graphs[name][0].replay()
-                    end.record()
-                    s1.synchronize()
-                    if i:
-                        raw[name].append(begin.elapsed_time(end) / passes / 4)
+            raw = replay_times({name: graph for name, (graph, _) in graphs.items()}, rounds, passes * bench.layers)
             errors = {name: bench.worst_error(name, graphs[name][1]) for name in names}
             faults = max(b.view["faults"].max().item() for b in bench.ours.values())
             result = {"decides": decides, "worst_error": errors, "faults": faults, "gates": {}}
-            for letter, (a, b, limit) in ATTENTION_GATES.items():
+            for letter, (a, b, limit) in gates.items():
                 g = gate([x / y for x, y in zip(raw[a], raw[b])], at_most=limit)
                 if faults or max(errors[a], errors[b]) > 0.01:
                     g["verdict"] = "void"
@@ -185,7 +191,7 @@ def section_attention(rounds=20, passes=10, geometries=None, cases=None) -> dict
             out["cases"][f"{model} {batch}x{tokens}"] = result | {"raw_ms_per_layer": raw, "peak_mb": s1.peak_mb()}
             del bench, graphs
     decide = [c["gates"] for c in out["cases"].values() if c["decides"]]
-    return out | {"gates": {letter: together([g[letter]["verdict"] for g in decide]) for letter in ATTENTION_GATES}}
+    return out | {"gates": {letter: together([g[letter]["verdict"] for g in decide]) for letter in gates}}
 
 
 # -- 2. the gap session 1 could not measure -------------------------------------------------------------------------
@@ -630,30 +636,37 @@ def headline(name: str, attempt: dict) -> str:
     return ", ".join(f"gate {letter}: {verdict}" for letter, verdict in r["gates"].items())
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--only", default=",".join(SECTIONS), help="comma-separated sections: " + ", ".join(SECTIONS))
+def main(argv: list[str] | None = None, *, number=2, sections=None, headline=headline, about=__doc__) -> int:
+    """Run the sections of a session one after another. Later sessions use this too."""
+    sections = sections or SECTIONS
+    parser = argparse.ArgumentParser(description=about, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--only", default=",".join(sections), help="comma-separated sections: " + ", ".join(sections))
     chosen = parser.parse_args(argv).only.split(",")
-    if unknown := set(chosen) - set(SECTIONS):
+    if unknown := set(chosen) - set(sections):
         parser.error(f"unknown section: {', '.join(sorted(unknown))}")
     if not gpu_record.has_gpu():
-        print("GPU session 2 needs a CUDA device. Nothing was run and nothing was written.", file=sys.stderr)
+        print(f"GPU session {number} needs a CUDA device. Nothing was run and nothing was written.", file=sys.stderr)
         return 2
     env = gpu_record.environment()
-    if env["dirty_files"]:
-        print("warning: uncommitted changes; the recorded commit does not fully describe this code", file=sys.stderr)
+    if problem := gpu_record.not_ready():
+        print(f"GPU session {number} did not start: {problem}. Nothing was written.", file=sys.stderr)
+        return 2
     torch.cuda.set_per_process_memory_fraction(min(1.0, s1.MEMORY_CAP / env["vram_bytes"]))
 
+    # The code under test may not be committed, so the file is named after the hash of what can change GPU behaviour.
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    name = f"gpu_session_2/{stamp}-{env['commit'][:9]}.json"
+    name = f"gpu_session_{number}/{stamp}-{env['files_sha256'][:9]}.json"
     static = ("clocks.max.sm", "clocks.max.mem", "power.limit", "vbios_version", "temperature.gpu", "clocks.sm")
-    report: dict = {"protocol": "GPU_SESSION_2_PROTOCOL.md", "env": env | {"at_start": gpu_record.nvidia_smi(*static)}}
+    report: dict = {
+        "protocol": f"GPU_SESSION_{number}_PROTOCOL.md",
+        "env": env | {"at_start": gpu_record.nvidia_smi(*static)},
+    }
     report["sections"] = {}
     telemetry, started = s1.Telemetry(interval_ms=200), time.monotonic()
     try:
         for section in chosen:
             print(f"[{time.monotonic() - started:5.0f} s] {section} ...", flush=True)
-            record = s1.run_section(SECTIONS[section], telemetry)
+            record = s1.run_section(sections[section], telemetry)
             for sample in (s for a in record["attempts"] for s in a["telemetry"]):
                 if watts(sample) > PLAUSIBLE_WATTS:
                     sample["power_error"] = True

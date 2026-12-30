@@ -10,10 +10,13 @@ a device, a driver and a hash of every file that can change GPU behaviour.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -46,8 +49,12 @@ def gpu_files(root: Path = ROOT) -> list[str]:
 
 
 def file_hashes(root: Path = ROOT) -> dict[str, str]:
+    return {f: _hash(root / f) for f in gpu_files(root)}
+
+
+def _hash(path: Path) -> str:
     # Line endings are normalised so a Windows checkout hashes the same as a Linux one.
-    return {f: hashlib.sha256((root / f).read_bytes().replace(b"\r\n", b"\n")).hexdigest() for f in gpu_files(root)}
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def combined_hash(files: dict[str, str]) -> str:
@@ -77,6 +84,26 @@ def nvidia_smi(*fields: str) -> dict[str, str]:
     return out
 
 
+def not_ready(celsius: int = 50, patience: float = 900) -> str | None:
+    """Why a benchmark must not start now, or None. Waits for the GPU to cool down, and keeps the laptop awake."""
+    if os.name == "nt":
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # no sleep until this process ends
+        status = (ctypes.c_ubyte * 12)()
+        ctypes.windll.kernel32.GetSystemPowerStatus(status)
+        if status[0] != 1:
+            return "the laptop is not on mains power"
+    cmd = ["nvidia-smi", "-i", "0", "--query-compute-apps=pid,process_name", "--format=csv,noheader"]
+    apps = subprocess.run(cmd, capture_output=True, text=True).stdout.splitlines()
+    if others := [a for a in apps if a.split(",")[0].strip() != str(os.getpid())]:
+        return f"other programs use the GPU: {'; '.join(others)}"
+    deadline = time.monotonic() + patience
+    while (now := nvidia_smi("temperature.gpu")["temperature.gpu"]).isdigit() and int(now) > celsius:
+        if time.monotonic() > deadline:
+            return f"the GPU is still at {now} C"
+        time.sleep(5)
+    return None
+
+
 def environment(root: Path = ROOT) -> dict:
     import platform
 
@@ -85,7 +112,10 @@ def environment(root: Path = ROOT) -> dict:
     import transformers
 
     gpu = torch.cuda.get_device_properties(0)
+    scripts = sorted((root / "benchmarks").rglob("*.py")) + [root / "benchmarks/flash/flash.cubin.gz"]
     return {
+        "files_sha256": combined_hash(file_hashes(root)),
+        "benchmarks": {p.relative_to(root).as_posix(): _hash(p) for p in scripts},
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "commit": git("rev-parse", "HEAD", root=root),
         "dirty_files": git("status", "--porcelain", root=root).splitlines(),

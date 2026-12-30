@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,21 +72,51 @@ def test_every_benchmark_writes_results_through_save():
 
 
 @pytest.mark.parametrize(
-    "counts,has_gpu,dirty,expected",
+    "counts,has_gpu,expected",
     [
-        ({"passed": 0, "failed": 0, "not_run": 67}, False, "", "no CUDA device"),
-        ({"passed": 60, "failed": 0, "not_run": 7}, True, "", "7 GPU tests did not run"),
-        ({"passed": 0, "failed": 0, "not_run": 0}, True, "", "0 GPU tests did not run"),
-        ({"passed": 67, "failed": 0, "not_run": 0}, True, " M pageforge/cache.py", "not committed"),
+        ({"passed": 0, "failed": 0, "not_run": 67}, False, "no CUDA device"),
+        ({"passed": 60, "failed": 0, "not_run": 7}, True, "7 GPU tests did not run"),
+        ({"passed": 0, "failed": 0, "not_run": 0}, True, "0 GPU tests did not run"),
     ],
 )
-def test_incomplete_runs_do_not_attest(counts, has_gpu, dirty, expected):
-    assert expected in record_tests.why_not_attest(counts, has_gpu, dirty)
+def test_incomplete_runs_do_not_attest(counts, has_gpu, expected):
+    assert expected in record_tests.why_not_attest(counts, has_gpu)
+
+
+@pytest.mark.parametrize("edited", [None, "pageforge/pool.py"])
+def test_uncommitted_code_is_attested_by_its_hashes_unless_it_changes_during_the_run(repo, monkeypatch, edited):
+    """The attestation names the code by hash, so a commit is not needed. What it names must be what ran."""
+    (repo / "pageforge/pool.py").write_text("an uncommitted change")
+    ran = gpu_record.file_hashes(repo)
+
+    def run_pytest():
+        if edited:
+            (repo / edited).write_text("edited while the tests ran")
+        return {"exit_code": 0, "tests": {"tests/test_a.py::x": {"status": "passed", "gpu": True}}}
+
+    hashes = gpu_record.file_hashes
+    monkeypatch.setattr(record_tests, "STATUS", repo / "status.json")
+    monkeypatch.setattr(record_tests, "run_pytest", run_pytest)
+    monkeypatch.setattr(record_tests, "run_cargo", lambda: {"passed": 1, "failed": 0, "not_run": 0, "exit_code": 0})
+    monkeypatch.setattr(gpu_record, "file_hashes", lambda: hashes(repo))
+    monkeypatch.setattr(gpu_record, "has_gpu", lambda: True)
+    fake = {"recorded_at": "now", "device": "a GPU", "driver": "1", "commit": "0" * 40, "dirty_files": [" M x"]}
+    monkeypatch.setattr(gpu_record, "environment", lambda: fake)
+    saved = {}
+    monkeypatch.setattr(gpu_record, "save", lambda name, result, **_: saved.update({name: result}))
+    if edited:
+        with pytest.raises(SystemExit, match="changed while"):
+            record_tests.main()
+        assert not saved
+    else:
+        assert record_tests.main() == 0
+        attested = saved[gpu_record.ATTESTATION.name]
+        assert attested["files"] == ran and attested["dirty_files"] == [" M x"]
 
 
 def test_a_complete_gpu_run_attests_even_when_tests_fail():
     """A failure on the GPU is a result. It is recorded, and ``check`` reports it as failed."""
-    assert record_tests.why_not_attest({"passed": 66, "failed": 1, "not_run": 0}, True, "") is None
+    assert record_tests.why_not_attest({"passed": 66, "failed": 1, "not_run": 0}, True) is None
 
 
 def test_check_reports_verified_then_unverified_after_a_change(repo):
@@ -117,6 +149,26 @@ def test_line_endings_do_not_matter(repo):
 def test_a_failed_or_partial_run_is_not_verified(repo, counts, state):
     _attest(repo, **counts)
     assert gpu_record.check(repo)[0] == state
+
+
+def test_a_benchmark_waits_for_a_cool_gpu_and_refuses_company(monkeypatch):
+    temperatures, listed = iter(["71", "56", "50"]), []
+    monkeypatch.setattr(gpu_record, "nvidia_smi", lambda *_: {"temperature.gpu": next(temperatures)})
+    monkeypatch.setattr(gpu_record.time, "sleep", lambda _: listed.append("slept"))
+    monkeypatch.setattr(gpu_record.os, "name", "posix")  # no question about mains power
+    done = lambda out: lambda *_, **__: subprocess.CompletedProcess([], 0, stdout=out)  # noqa: E731
+    monkeypatch.setattr(gpu_record.subprocess, "run", done(f"{os.getpid()}, python.exe\n"))
+    assert gpu_record.not_ready() is None and len(listed) == 2
+    monkeypatch.setattr(gpu_record.subprocess, "run", done("1, game.exe\n"))
+    assert "game.exe" in gpu_record.not_ready()
+
+
+def test_the_shards_run_every_test_file_once_and_the_gpu_in_one_process():
+    *alone, rest = record_tests.shards()
+    named = [name for (name,) in alone]
+    assert len(set(named)) == len(named) and rest == ["tests", *(f"--ignore={name}" for name in named)]
+    for name in named:
+        assert "pytest.mark.gpu" not in (ROOT / name).read_text(encoding="utf-8")
 
 
 def test_not_run_is_counted_apart_from_passed():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import os
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,8 @@ def build(folder: str, flags: tuple[str, ...]) -> ctypes.CDLL:
     defines = "\n".join("#define " + f[2:].replace("=", " ", 1) for f in flags)
     source.write_text(f'{defines}\n#include "cuda_host_shim.h"\n{layout_kernels.SOURCE}\n{_WRAPPERS}')
     cmd = [CXX, "-std=c++20", "-O1", "-fno-strict-aliasing", "-shared", "-fPIC", "-pthread", f"-I{HERE}"]
+    if os.name == "nt":
+        cmd.append("-static")  # see host_library in pageforge/backend.py
     subprocess.run([*map(str, cmd), str(source), "-o", str(library)], check=True)
     return ctypes.CDLL(str(library))
 

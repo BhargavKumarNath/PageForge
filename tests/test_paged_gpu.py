@@ -28,16 +28,38 @@ def test_bits_do_not_depend_on_placement_or_page_size(model):
         assert verify.digest(got) == golden[case.name]["half"], change
 
 
-def _loaded(lengths):
-    batch = verify.make_batch(Case("qwen3", "plain"), lengths)
-    b = CudaBackend(batch.geometry, slots=len(lengths), max_pages=100)
+FAST_CASES = [c for c in CASES if verify.MODELS[c.model].dim % 64 == 0]
+builds = pytest.mark.parametrize(
+    ("model", "fast"),
+    [("qwen3", False), ("qwen3", True), ("tinyllama", True)],
+    ids=["exact", "fast G=2", "fast G=8"],
+)
+
+
+@pytest.mark.parametrize("case", FAST_CASES, ids=lambda c: c.name)
+def test_the_fast_build_is_within_its_error_bound_of_fp64(case):
+    """Its bits are the GPU's own, so the CPU cannot vouch for them. Placement and page size must not change them."""
+    batch, got = verify.make_batch(case), verify.run_case(CudaBackend, case, out32=True, fast=True)
+    for row, length in enumerate(verify.LENGTHS):
+        want, bound = verify.reference(batch, row, fast=True)
+        assert ((got[row].double() - want).abs() <= bound).all(), f"length {length}"
+        if case.kind == "plain":
+            assert ((got[row].double() - want).norm() / want.norm()).item() < 5e-6
+    for change in ({"placement": 77}, {"page_size": 1}, {"page_size": 256}):
+        assert verify.digest(verify.run_case(CudaBackend, case, out32=True, fast=True, **change)) == verify.digest(got)
+
+
+def _loaded(lengths, model="qwen3", **variant):
+    batch = verify.make_batch(Case(model, "plain"), lengths)
+    b = CudaBackend(batch.geometry, slots=len(lengths), max_pages=100, **variant)
     verify.load(b, batch)
     return b, batch
 
 
-def test_every_stale_mapping_is_caught():
+@builds
+def test_every_stale_mapping_is_caught(model, fast):
     lengths = (17, 130, 700)
-    b, batch = _loaded(lengths)
+    b, batch = _loaded(lengths, model, fast=fast)
     want, clean = verify.decode(b, batch), b.state.clone()
     for slot, n in enumerate(lengths):
         for index in range(-(-n // 16)):
@@ -53,9 +75,10 @@ def test_every_stale_mapping_is_caught():
                 b.state.copy_(clean)
 
 
-def test_a_captured_graph_follows_new_lengths_tables_and_inputs():
+@builds
+def test_a_captured_graph_follows_new_lengths_tables_and_inputs(model, fast):
     """What Phase 3 relies on: everything a step changes sits in fixed buffers, so replay sees it."""
-    b, batch = _loaded((17, 130, 700))
+    b, batch = _loaded((17, 130, 700), model, fast=fast)
     q, k, v = (x.contiguous().cuda() for x in (batch.q, batch.new_k, batch.new_v))
     verify.decode(b, batch)  # compiles the kernel outside the capture
     graph = torch.cuda.CUDAGraph()

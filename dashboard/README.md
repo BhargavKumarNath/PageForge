@@ -1,16 +1,32 @@
-# React + Vite
+# PageForge dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+One static Next.js page. Live at [page-forge-five.vercel.app](https://page-forge-five.vercel.app/).
 
-Currently, two official plugins are available:
+```bash
+npm ci
+npm run dev      # http://localhost:3000
+npm run build    # what CI runs
+```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Needs Node.js 20.
 
-## React Compiler
+## Where the numbers come from
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+`lib/data.ts` reads the files in `lib/measured/`. Only the benchmark scripts write them. Never edit them by hand.
 
-## Expanding the ESLint configuration
+| File | Written by |
+|---|---|
+| `sessions.json` | `benchmarks/export_dashboard.py`, from the raw results of the GPU sessions and `phase4.json` |
+| `tests.json` | `benchmarks/record_tests.py` |
+| `results.json` | `benchmarks/run_benchmarks.py` |
+| `profile.json` | `benchmarks/profile_decode.py` |
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Run `export_dashboard.py` after a GPU session. `tests/test_export_dashboard.py` fails if `sessions.json` is older than the results.
+
+`lib/data.ts` turns them into charts, goals and cards. Two parts of the page are not measurements and say so: the pools at the top are a simulation (`lib/pool.ts`), and the calculator uses the sizes of the models.
+
+## Design
+
+One tile is one page of memory. Solid is written, striped is reserved but empty, pale is free. PageForge is always `--mark`, and grey is what it is compared with. All colours are at the top of `app/globals.css`, once for light and once for dark. The typeface is Geist, and Geist Mono for code. Both come from the `geist` package, so a build downloads no fonts.
+
+Things move when the reader does something. Only the pools at the top move on their own; they have a pause button and stand still if the system asks for reduced motion.

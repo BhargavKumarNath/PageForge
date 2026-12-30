@@ -117,7 +117,7 @@ def _fail_once_after(model, layer: int):
     handle = _blocks(model)[layer].register_forward_hook(hook)
 
 
-# -- defects from the 2.0 audit (docs/PAGEFORGE_2_PLAN.md, section 1) --------------------------------------------
+# -- defects of version 0.2 ---------------------------------------------------------------------------------------
 
 
 def test_two_caches_on_one_pool_never_alias(model):

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -25,7 +26,14 @@ from tests import nvrtc
 SANITIZED = "PAGEFORGE_HOST_CXXFLAGS" in os.environ
 pytestmark = pytest.mark.cxx
 case_ids = pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
+FAST_CASES = [c for c in CASES if MODELS[c.model].dim % 64 == 0]
 PLAIN = [Case(m, "plain") for m in MODELS]
+# The exact build, and the one for the tensor cores with an emulated tensor core.
+builds = pytest.mark.parametrize(
+    ("case", "fast"),
+    [(Case("small", "plain"), False), (Case("tinyllama", "plain"), True), (Case("qwen3", "plain"), True)],
+    ids=["exact", "fast G=8", "fast G=2"],
+)
 plain_ids = pytest.mark.parametrize("case", PLAIN, ids=lambda c: c.model)
 
 
@@ -83,6 +91,17 @@ def test_every_nan_is_stored_as_one_pattern(model):
     assert set(got.tolist()) == {0x7FC0 if model == "qwen3" else 0x7E00}
 
 
+@pytest.mark.skipif(SANITIZED, reason="checked in the normal build")
+def test_threads_can_build_the_same_library_at_once(monkeypatch, tmp_path):
+    """Windows does not let the second one replace a library that the first one has loaded."""
+    monkeypatch.setenv("PAGEFORGE_CACHE", str(tmp_path))
+    defines = tuple(MODELS["small"].defines().items())
+    with ThreadPoolExecutor(4) as pool:
+        libraries = list(pool.map(backend_module.host_library.__wrapped__, [defines] * 4))
+    assert all(hasattr(x, "paged_decode") for x in libraries)
+    assert len(list(tmp_path.iterdir())) == 1, "one library, and nothing left of the others"
+
+
 # -- decode against the reference, and its bits ----------------------------------------------------------------------
 
 
@@ -94,6 +113,25 @@ def test_decode_is_within_the_error_bound_of_fp64(case):
         assert ((got[row] - want).abs() <= bound).all(), f"length {LENGTHS[row]}"
         if case.kind == "plain":  # the bound is a worst case; ordinary data must be far better
             assert ((got[row] - want).norm() / want.norm()).item() < 2e-6
+
+
+@pytest.mark.parametrize("case", FAST_CASES, ids=lambda c: c.name)
+def test_the_fast_build_is_within_its_error_bound_of_fp64(case):
+    """What this machine computes. The GPU has other bits, and tests/test_paged_gpu.py checks them in the same way."""
+    batch, got = verify.make_batch(case), run_case(HostBackend, case, out32=True, fast=True).double()
+    for row in range(len(LENGTHS)):
+        want, bound = verify.reference(batch, row, fast=True)
+        assert ((got[row] - want).abs() <= bound).all(), f"length {LENGTHS[row]}"
+        if case.kind == "plain":
+            assert ((got[row] - want).norm() / want.norm()).item() < 5e-6
+
+
+def test_the_fast_build_is_only_for_dims_it_can_read():
+    assert [MODELS[m].defines(fast=True)["FAST"] for m in ("gpt2", "tinyllama", "qwen3", "small")] == [1, 1, 1, 0]
+    small = Case("small", "plain")
+    assert digest(run_case(HostBackend, small, out32=True, fast=True)) == digest(
+        run_case(HostBackend, small, out32=True)
+    )
 
 
 @pytest.mark.skipif(SANITIZED, reason="hashes are checked in the normal build")
@@ -126,9 +164,11 @@ def test_shuffling_catches_a_planted_order_dependence(monkeypatch):
     """The running maximum moved into the phase that computes the scores: right in natural order, a race on the GPU."""
     good = source()
     broken = good.replace(
-        "for (int g = 0; g < G; g++) best[g * THREADS + tid] = m[g];\n        END_PHASE\n        PHASE\n",
+        "for (int g = 0; g < G; g++) best[g * THREADS + tid] = m[g];\n        END_PHASE\n#endif\n\n"
+        "        // Weights: e^(score - running maximum). What is summed so far shrinks to match a new maximum.\n"
+        "        PHASE\n",
         "for (int g = 0; g < G; g++) best[g * THREADS + tid] = m[g];\n            if (tid == THREADS - 1)"
-        " for (int tid = 0; tid < G; tid++)\n",
+        " for (int tid = 0; tid < G; tid++)\n#endif\n",
     )
     assert broken != good
     case = Case("small", "plain")
@@ -142,12 +182,21 @@ def test_shuffling_catches_a_planted_order_dependence(monkeypatch):
         backend_module.host_library.cache_clear()
 
 
+@pytest.mark.parametrize("case", [Case("gpt2", "plain"), Case("tinyllama", "extremes"), Case("qwen3", "plain")],
+                         ids=lambda c: c.name)  # fmt: skip
+def test_bits_of_the_fast_build_do_not_depend_on_thread_or_block_order(case):
+    want = digest(run_case(HostBackend, case, out32=True, fast=True))
+    for seed in (1,) if SANITIZED else (1, 2, 3):
+        assert digest(run_case(HostBackend, case, out32=True, fast=True, order_seed=seed)) == want
+
+
+@pytest.mark.parametrize("fast", [False, True], ids=["exact", "fast"])
 @plain_ids
-def test_bits_do_not_depend_on_placement_or_page_size(case):
-    want = digest(run_case(HostBackend, case, out32=False))
-    assert digest(run_case(HostBackend, case, out32=False, placement=77)) == want
+def test_bits_do_not_depend_on_placement_or_page_size(case, fast):
+    want = digest(run_case(HostBackend, case, out32=False, fast=fast))
+    assert digest(run_case(HostBackend, case, out32=False, fast=fast, placement=77)) == want
     for page_size in (1, 8, 64, 256):
-        assert digest(run_case(HostBackend, case, out32=False, page_size=page_size)) == want
+        assert digest(run_case(HostBackend, case, out32=False, fast=fast, page_size=page_size)) == want
 
 
 def _loaded(case=Case("small", "plain"), lengths=LENGTHS, **kwargs) -> tuple[HostBackend, verify.Batch]:
@@ -157,10 +206,11 @@ def _loaded(case=Case("small", "plain"), lengths=LENGTHS, **kwargs) -> tuple[Hos
     return b, batch
 
 
+@pytest.mark.parametrize("fast", [False, True], ids=["exact", "fast"])
 @plain_ids
-def test_bits_do_not_depend_on_the_batch(case):
+def test_bits_do_not_depend_on_the_batch(case, fast):
     """Each row alone, and all rows in reverse order with empty rows between them."""
-    b, batch = _loaded(case)
+    b, batch = _loaded(case, fast=fast)
     want, n, rows = verify.decode(b, batch), len(LENGTHS), b.offset["rows"]
     for i in range(n):
         b.update({rows: i})
@@ -174,8 +224,9 @@ def test_bits_do_not_depend_on_the_batch(case):
         assert torch.equal(got[r], want[s] if s >= 0 else torch.zeros_like(got[r]))
 
 
-def test_bits_do_not_depend_on_sharing_or_a_page_move():
-    b, batch = _loaded(lengths=(65, 65, 700))
+@builds
+def test_bits_do_not_depend_on_sharing_or_a_page_move(case, fast):
+    b, batch = _loaded(case, (65, 65, 700), fast=fast)
     want, tables = verify.decode(b, batch), b.offset["tables"]
     # Sequence 1 gets sequence 0's full pages and its own copy of the tail: same history, so same output.
     first = b.view["tables"].view(b.slots, 100, 2)[0].clone()
@@ -197,8 +248,9 @@ def test_bits_do_not_depend_on_sharing_or_a_page_move():
     assert torch.equal(got, want[torch.tensor([0, 0, 2])]) and not b.view["faults"].any()
 
 
-def test_decode_stores_the_new_token_and_nothing_else():
-    b, batch = _loaded()
+@builds
+def test_decode_stores_the_new_token_and_nothing_else(case, fast):
+    b, batch = _loaded(case, fast=fast)
     before = b.pool.clone()
     verify.decode(b, batch)
     after, table = b.pool.clone(), b.view["tables"].view(b.slots, 100, 2)
@@ -227,10 +279,11 @@ def _stale_mappings(b: HostBackend, slot: int, index: int) -> dict[str, dict[int
 
 @pytest.mark.parametrize("kind", ["page reused since", "old generation in the entry", "another sequence's page",
                                   "page out of range", "never mapped"])  # fmt: skip
-def test_every_stale_mapping_is_caught(kind):
+@builds
+def test_every_stale_mapping_is_caught(case, fast, kind):
     """100% of the injected faults: every table entry of three sequences. Other rows keep their bits."""
     lengths = (17, 130, 700)
-    b, batch = _loaded(lengths=lengths)
+    b, batch = _loaded(case, lengths, fast=fast)
     want, clean = verify.decode(b, batch), b.state.clone()
     pool = b.pool.clone()
     caught = injected = 0
@@ -266,8 +319,18 @@ def test_copy_reports_stale_entries_and_writes_nothing_through_them():
     assert torch.equal(b.pool, before)
 
 
-def test_poisoned_pages_make_a_stale_read_loud():
-    b, batch = _loaded(lengths=(40, 40))
+@builds
+def test_the_first_of_several_stale_entries_is_reported(case, fast):
+    b, batch = _loaded(case, (1300, 1300), fast=fast)
+    for index in (70, 41, 9, 33):  # in three chunks, checked by different threads
+        b.update(_stale_mappings(b, 1, index)["old generation in the entry"])
+    got = verify.decode(b, batch)
+    assert got[1].isnan().all() and not got[0].isnan().any() and b.view["faults"].tolist() == [0, 10, 0, 0]
+
+
+@builds
+def test_poisoned_pages_make_a_stale_read_loud(case, fast):
+    b, batch = _loaded(case, (40, 40), fast=fast)
     b.poison([int(b.view["tables"][2])])  # sequence 0's second page, still mapped with a valid generation
     got = verify.decode(b, batch)
     assert got[0].isnan().all() and not got[1].isnan().any()
@@ -334,6 +397,15 @@ def _ptx(model: str, *options: str, **variant: bool) -> str:
 def test_nvrtc_compiles_the_variants_that_price_the_guarantees():
     checked, unchecked, fast = _ptx("qwen3"), _ptx("qwen3", tags=False), _ptx("qwen3", fast=True)
     assert len(unchecked) < len(checked) and "ex2.approx" in fast and "ex2.approx" not in checked
+    assert "mma." not in checked
+
+
+@pytest.mark.skipif(nvrtc.library() is None or SANITIZED, reason="not run: NVRTC is not installed")
+@pytest.mark.parametrize(("model", "half"), [("gpt2", "f16"), ("tinyllama", "f16"), ("qwen3", "bf16")])
+def test_nvrtc_compiles_the_fast_build_for_the_tensor_cores(model, half):
+    ptx = _ptx(model, fast=True)
+    assert f"mma.sync.aligned.m16n8k16.row.col.f32.{half}.{half}.f32" in ptx
+    assert not re.search(r"\b(ld|st)\.local", ptx), "a per-thread array left the registers"
 
 
 @pytest.mark.skipif(nvrtc.library() is None or SANITIZED, reason="not run: NVRTC is not installed")
@@ -352,12 +424,28 @@ def test_nvrtc_compiles_for_the_4070_and_keeps_the_numerics_contract(model, out3
     assert not re.search(r"\b(ld|st)\.local", ptx), "a per-thread array left the registers"
 
 
-@pytest.mark.skipif(SANITIZED, reason="this is the sanitized run")
-def test_sanitizers_are_clean():
-    """This file again, with the kernels built with address and undefined-behaviour checks."""
+@pytest.mark.skipif(nvrtc.library() is None or SANITIZED, reason="not run: NVRTC is not installed")
+@pytest.mark.parametrize("fast", [False, True], ids=["exact", "fast"])
+@pytest.mark.parametrize(("heads", "group", "dim"), [(4, 8, 64), (2, 8, 128), (8, 4, 128)])
+def test_shared_memory_stays_below_the_limit_of_a_launch(heads, group, dim, fast):
+    """CUDA refuses more than 48 KB, unless the launcher raises the limit. 2 KV heads, 8 and 128 is Qwen2.5-3B."""
+    defines = Geometry(1, heads, group, dim, 16, 4).defines(fast=fast)
+    ptx = nvrtc.compile_ptx(source(), ("-std=c++17", *(f"-D{k}={v}" for k, v in defines.items())))
+    size = sum(int(n) for n in re.findall(r"^\s*\.shared \.align \d+ \.b8 \S+\[(\d+)\]", ptx, re.M))
+    assert 1024 < size <= 48 * 1024
+
+
+def _libasan() -> str:
     asan = subprocess.run(["g++", "-print-file-name=libasan.so"], capture_output=True, text=True).stdout.strip()
     if not os.path.isabs(asan):
         pytest.skip("not run: g++ has no libasan")
+    return asan
+
+
+@pytest.mark.skipif(SANITIZED, reason="this is the sanitized run")
+def test_sanitizers_are_clean():
+    """This file again, with the kernels built with address and undefined-behaviour checks."""
+    asan = _libasan()
     env = os.environ | {
         "PAGEFORGE_HOST_CXXFLAGS": "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all",
         "LD_PRELOAD": asan,
@@ -376,6 +464,7 @@ def test_sanitizers_are_clean():
 @pytest.mark.skipif(SANITIZED, reason="this is the sanitized run")
 def test_the_sanitizer_run_would_notice(tmp_path):
     """One token too many in a chunk must abort the process."""
+    asan = _libasan()
     script = tmp_path / "overflow.py"
     script.write_text(
         "from pageforge import backend, verify\n"
@@ -383,7 +472,6 @@ def test_the_sanitizer_run_would_notice(tmp_path):
         "backend.source = lambda: text\n"
         "verify.run_case(backend.HostBackend, verify.Case('small', 'plain'), out32=True)\n"
     )
-    asan = subprocess.run(["g++", "-print-file-name=libasan.so"], capture_output=True, text=True).stdout.strip()
     env = os.environ | {
         "PAGEFORGE_HOST_CXXFLAGS": "-O1 -fsanitize=address,undefined -fno-sanitize-recover=all",
         "LD_PRELOAD": asan,
