@@ -1,0 +1,206 @@
+{
+  "version": "0.3.0",
+  "measured_on": "2026-12-30",
+  "driver": "621.24",
+  "gates": {
+    "B": "met",
+    "C": "failed",
+    "F": "met",
+    "D": "met",
+    "E": "met",
+    "G": "met"
+  },
+  "kernel": [
+    {
+      "case": "Qwen/Qwen3-0.6B 32x512",
+      "decides": true,
+      "ms": 0.27793920040130615,
+      "flash_ms": 0.2862335920333862,
+      "before": 1.0081338334065513,
+      "to_flash": 0.9702288700144249,
+      "exact_to_fast": 1.0147594893715808,
+      "check": 1.003477225851527
+    },
+    {
+      "case": "Qwen/Qwen3-0.6B 32x2048",
+      "decides": true,
+      "ms": 1.0822016239166259,
+      "flash_ms": 1.1234939575195313,
+      "before": 1.0020165066693691,
+      "to_flash": 0.9631760818288446,
+      "exact_to_fast": 1.0239043764791917,
+      "check": 1.0007455694780643
+    },
+    {
+      "case": "Qwen/Qwen3-0.6B 8x2048",
+      "decides": true,
+      "ms": 0.27432960271835327,
+      "flash_ms": 0.2803071975708008,
+      "before": 1.0015172688482958,
+      "to_flash": 0.9786748413848829,
+      "exact_to_fast": 1.0141390233794554,
+      "check": 1.0030419616051562
+    },
+    {
+      "case": "Qwen/Qwen3-0.6B 1x2048",
+      "decides": false,
+      "ms": 0.04460480064153671,
+      "flash_ms": 0.027212798595428467,
+      "before": 3.5254396076224377,
+      "to_flash": 1.639097824980935,
+      "exact_to_fast": 1.5402620295582619,
+      "check": 1.034431570417843
+    },
+    {
+      "case": "TinyLlama/TinyLlama-1.1B-Chat-v1.0 32x512",
+      "decides": true,
+      "ms": 0.07504400014877319,
+      "flash_ms": 0.07781000137329103,
+      "before": 1.9662006228215685,
+      "to_flash": 0.970891169429839,
+      "exact_to_fast": 1.8785490523362434,
+      "check": 1.0032186347899037
+    },
+    {
+      "case": "TinyLlama/TinyLlama-1.1B-Chat-v1.0 32x2048",
+      "decides": true,
+      "ms": 0.278820788860321,
+      "flash_ms": 0.2814719915390015,
+      "before": 2.025702870122264,
+      "to_flash": 0.9923683982602323,
+      "exact_to_fast": 1.7730613646923725,
+      "check": 1.004976490342333
+    },
+    {
+      "case": "TinyLlama/TinyLlama-1.1B-Chat-v1.0 8x2048",
+      "decides": true,
+      "ms": 0.07724799811840058,
+      "flash_ms": 0.07683840095996856,
+      "before": 2.619122587923873,
+      "to_flash": 1.0088725303806916,
+      "exact_to_fast": 2.233668625283154,
+      "check": 1.0008271079888802
+    },
+    {
+      "case": "TinyLlama/TinyLlama-1.1B-Chat-v1.0 1x2048",
+      "decides": false,
+      "ms": 0.05715200006961822,
+      "flash_ms": 0.01621759980916977,
+      "before": 15.02179221528209,
+      "to_flash": 3.5489275360311128,
+      "exact_to_fast": 3.5748708968929725,
+      "check": 1.0335892402220743
+    }
+  ],
+  "steps": [
+    {
+      "model": "Qwen/Qwen3-0.6B",
+      "batch": 1,
+      "before": {
+        "step_ms": 7.917874999975538,
+        "of_floor": 0.7021418037281763
+      },
+      "now": {
+        "step_ms": 7.33829999990121,
+        "of_floor": 0.7575944633326175
+      }
+    },
+    {
+      "model": "Qwen/Qwen3-0.6B",
+      "batch": 8,
+      "before": {
+        "step_ms": 9.69045000033475,
+        "of_floor": 0.7621991614028318
+      },
+      "now": {
+        "step_ms": 9.231125000042084,
+        "of_floor": 0.8001249021862349
+      }
+    },
+    {
+      "model": "Qwen/Qwen3-0.6B",
+      "batch": 32,
+      "before": {
+        "step_ms": 16.25910000029762,
+        "of_floor": 0.8395021223001713
+      },
+      "now": {
+        "step_ms": 15.460150000194517,
+        "of_floor": 0.8828858756360827
+      }
+    },
+    {
+      "model": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+      "batch": 32,
+      "before": {
+        "step_ms": 14.957124999909865,
+        "of_floor": 0.7244777695485142
+      },
+      "now": {
+        "step_ms": 12.018474999990758,
+        "of_floor": 0.901620601223973
+      }
+    }
+  ],
+  "pressure": {
+    "logit_rows": 2371,
+    "different": 0,
+    "requests": 24,
+    "other_tokens_if_not_exact": 9
+  },
+  "packing": {
+    "by_formula": 1.7059876879767328,
+    "at_most": 1.2641920368743607,
+    "goal": 1.5
+  },
+  "cache": {
+    "gpt2": {
+      "dynamic_ms": 5.847551941871643,
+      "paged_ms": 6.93939208984375,
+      "gap_ms": 1.0856961011886597
+    },
+    "TinyLlama/TinyLlama-1.1B-Chat-v1.0": {
+      "dynamic_ms": 16.269303798675537,
+      "paged_ms": 17.504263877868652,
+      "gap_ms": 1.195512294769287
+    }
+  },
+  "traffic": {
+    "measured_on": "2026-12-29",
+    "random": {
+      "pageforge": 1281.5494328746606,
+      "transformers": 453.91984554723166,
+      "speedup": 2.857274239590205
+    },
+    "shared": {
+      "pageforge": 1078.8936646118677,
+      "transformers": 181.25825689497026,
+      "speedup": 5.956169107820834
+    }
+  },
+  "launch": {
+    "kernels": 100,
+    "eager_host_ms": 1.5878000001521286,
+    "replay_host_ms": 0.021750000087195076
+  },
+  "mixed_lengths": {
+    "sequences": 28.75,
+    "static": 16,
+    "ratio": 1.796875,
+    "tokens": [
+      16,
+      512
+    ]
+  },
+  "sources": [
+    "gpu_session_1/20261229T163453Z-fa8a12c4b.json",
+    "gpu_session_2/20261229T210836Z-d8eb8d6c3.json",
+    "gpu_session_2/20261229T213601Z-91d66a2dd.json",
+    "gpu_session_4/20261230T061657Z-4aa4f7cbd.json",
+    "gpu_session_4/20261230T061900Z-4aa4f7cbd.json",
+    "gpu_session_4/20261230T062041Z-4aa4f7cbd.json",
+    "gpu_session_4/20261230T062158Z-4aa4f7cbd.json",
+    "gpu_session_5/20261230T062734Z-4aa4f7cbd.json",
+    "phase4.json"
+  ]
+}

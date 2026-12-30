@@ -22,9 +22,13 @@ from __future__ import annotations
 
 import functools
 
-import cupy as cp
 import numpy as np
 import torch
+
+try:
+    import cupy as cp
+except ImportError:  # CPU-only install: importing is fine, launching raises
+    cp = None
 
 _SOURCE = r"""
 extern "C" __global__
@@ -78,6 +82,8 @@ def _as_cupy(x: torch.Tensor) -> cp.ndarray:
 
 
 def _check_pool(pool: torch.Tensor) -> None:
+    if cp is None:
+        raise RuntimeError("the paged kernels need CuPy: uv sync --extra cu13")
     if pool.dim() != 4 or not pool.is_cuda or not pool.is_contiguous():
         raise ValueError("pool must be a contiguous CUDA tensor (n_pages, page_size, n_cols, head_dim)")
     if pool.element_size() != 2:
@@ -236,6 +242,34 @@ def _fused_kernel(vector: bool) -> cp.RawKernel:
 _PTRS_DTYPE = np.dtype([("k", np.uint64, (MAX_FUSED_LAYERS,)), ("v", np.uint64, (MAX_FUSED_LAYERS,))])
 
 
+def fused_strides(keys: list[torch.Tensor], values: list[torch.Tensor], pool: torch.Tensor) -> tuple[int, int] | None:
+    """The (head, token) strides shared by every tensor, or None if the fused kernel cannot take them.
+
+    An axis of length 1 is never stepped along, so its stride counts as 0. That matters: in a decode step rotary
+    embeddings give K and V different strides on the length-1 token axis.
+    """
+    n_layers = len(keys)
+    if n_layers == 0 or n_layers > MAX_FUSED_LAYERS or len(values) != n_layers:
+        return None
+    k0 = keys[0]
+    if k0.dim() != 4 or k0.shape[0] != 1 or k0.shape[3] != pool.shape[3] or n_layers * k0.shape[1] != pool.shape[2]:
+        return None
+
+    def strides(t: torch.Tensor) -> tuple[int, int]:
+        return tuple(t.stride(i) if t.shape[i] > 1 else 0 for i in (1, 2))
+
+    for t in (*keys, *values):
+        if (
+            t.shape != k0.shape
+            or strides(t) != strides(k0)
+            or t.stride(3) != 1
+            or t.dtype != pool.dtype
+            or t.device != pool.device
+        ):
+            return None
+    return strides(k0)
+
+
 def scatter_kv_layers_fused(
     keys: list[torch.Tensor],
     values: list[torch.Tensor],
@@ -251,26 +285,13 @@ def scatter_kv_layers_fused(
     not hold, so the caller can fall back to the per-layer path.
     """
     _check_pool(pool_k)
+    strides = fused_strides(keys, values, pool_k)
+    if strides is None:
+        return False
+    stride_h, stride_t = strides
     n_layers = len(keys)
-    if n_layers == 0 or n_layers > MAX_FUSED_LAYERS or len(values) != n_layers:
-        return False
-    k0 = keys[0]
-    if k0.dim() != 4 or k0.shape[0] != 1:
-        return False
-    _, n_heads, n_new, head_dim = k0.shape
-    n_pages, page_size, n_cols, pool_head_dim = pool_k.shape
-    if head_dim != pool_head_dim or n_cols != n_layers * n_heads:
-        return False
-    for t in (*keys, *values):
-        if (
-            t.shape != k0.shape
-            or t.stride() != k0.stride()
-            or t.stride(3) != 1
-            or t.dtype != pool_k.dtype
-            or not t.is_cuda
-        ):
-            return False
-    stride_h, stride_t = k0.stride(1), k0.stride(2)
+    _, n_heads, n_new, head_dim = keys[0].shape
+    _, page_size, n_cols, _ = pool_k.shape
     vector = (
         head_dim % 8 == 0
         and stride_h % 8 == 0

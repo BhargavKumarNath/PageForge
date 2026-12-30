@@ -1,0 +1,5 @@
+* text=auto
+
+# Raw benchmark data: written by scripts, so GitHub folds it in diffs.
+benchmarks/results/** linguist-generated
+dashboard/lib/measured/** linguist-generated

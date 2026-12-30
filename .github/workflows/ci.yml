@@ -1,10 +1,8 @@
 name: CI
 
 # GitHub-hosted runners have no GPU. This workflow runs everything that does
-# not need one: Rust tests and lints, the Python allocator and CLI tests
-# against the built extension, ruff, and the dashboard build. The kernel and
-# GPT-2 parity tests are marked `gpu` and show as skipped here; they run
-# locally with `pytest` on a CUDA machine (see README > Tests).
+# not need one. Tests marked `gpu` are reported as "not run", never as passed;
+# they run on the RTX 4070 machine (see README > Tests).
 
 on:
   push:
@@ -34,28 +32,75 @@ jobs:
       - run: cargo clippy --features python -- -D warnings
       - run: cargo test
 
+  # Four shards, one per core. The seed is new for each run, so CI keeps exploring. A violation prints the command that
+  # replays it.
+  simulate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pageforge-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: pageforge-rs
+      - run: cargo run --release -p pageforge-sim -- --seed ${{ github.run_id }} --steps 10000000 --shards 4
+
+  kani:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pageforge-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
+      - run: cargo kani -p pageforge-rs -j 4 --output-format terse
+
+  # Fails on any mutant the tests miss. Exit code 3 means that some mutants made the tests hang, which is not a pass
+  # either: the tests noticed them. It can hide a missed mutant, so the list decides.
+  mutants:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    defaults:
+      run:
+        working-directory: pageforge-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: cargo mutants -j 2 --shard ${{ matrix.shard }}/3 || test $? -eq 2 -o $? -eq 3
+      - run: test ! -s mutants.out/missed.txt
+
   python:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install dependencies (CPU-only torch)
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      # Builds the Rust extension from the workspace. --locked fails if uv.lock is stale.
+      - run: uv sync --locked --extra cpu
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - name: Tests (GPU tests are reported as not run)
+        run: uv run --no-sync pytest
+      # Informational here: a pull request may change GPU code before anyone has run it on the GPU.
+      # release.yml runs the same check with --require.
+      - name: GPU attestation
         run: |
-          python -m pip install --upgrade pip
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install "transformers>=5.0" "cupy-cuda12x>=14.0" typer rich pydantic toml \
-                      pytest pytest-timeout ruff "maturin>=1.5,<2"
-      - name: Build and install the Rust extension
-        run: |
-          maturin build --release -m pageforge-rs/Cargo.toml -o wheels
-          pip install wheels/*.whl
-      - run: ruff check pageforge tests benchmarks
-      - run: ruff format --check pageforge/cache.py pageforge/pool.py pageforge/bridge.py pageforge/kernels tests benchmarks
-      - name: Tests (GPU tests are reported as skipped)
-        run: pytest -rs
+          state=$(uv run --no-sync python benchmarks/gpu_record.py)
+          case "$state" in
+            "GPU verified"*) echo "::notice title=GPU verified::${state#*: }" ;;
+            *) echo "::warning title=${state%%:*}::${state#*: }" ;;
+          esac
 
   dashboard:
     runs-on: ubuntu-latest

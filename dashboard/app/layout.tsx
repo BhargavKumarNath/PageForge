@@ -1,36 +1,33 @@
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
+import { GeistMono } from "geist/font/mono";
+import { GeistSans } from "geist/font/sans";
+import type { Metadata } from "next";
+import { about } from "@/lib/data";
 import "./globals.css";
-import { kpis } from "@/lib/data";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-  weight: ["300", "400", "500", "600"],
-});
+const title = "PageForge: paged memory for language models";
+const description = `PageForge hands out a language model's KV cache in small pages. The same GPU memory holds ${about.ratio} times the requests of a cache that reserves room up front. Built in Rust, CUDA and PyTorch, and measured on one laptop.`;
 
 export const metadata: Metadata = {
-  title: "PageForge : Paged KV-Cache Memory Manager",
-  description:
-    `Measured dashboard for PageForge, a paged KV-cache for LLM inference built on Rust, CUDA and PyTorch: ${kpis.capacityRatio}× more GPT-2 sequences per KV budget than static pre-allocation, at +${kpis.latencyOverheadP50}% P50 decode latency.`,
-  keywords: ["LLM inference", "KV-cache", "PagedAttention", "CUDA", "Rust", "vLLM"],
-  openGraph: {
-    title: "PageForge : Paged KV-Cache Memory Manager",
-    description: `${kpis.capacityRatio}× more sequences per KV budget, +${kpis.latencyOverheadP50}% P50 latency. Rust + CUDA.`,
-    type: "website",
-  },
+  title,
+  description,
+  keywords: ["LLM inference", "KV cache", "PagedAttention", "CUDA", "Rust"],
+  openGraph: { title, description, type: "website" },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const isProduction = process.env.NODE_ENV === "production";
+// Runs before the first paint, so that a saved theme does not flash.
+const theme = `try{var t=localStorage.getItem("theme")}catch(e){}
+document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")`;
 
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: theme }} />
+      </head>
       <body>
         {children}
-        {isProduction && <Analytics />}
+        {process.env.NODE_ENV === "production" && <Analytics />}
       </body>
     </html>
   );

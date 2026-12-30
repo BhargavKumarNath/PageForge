@@ -1,59 +1,38 @@
 # Python
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*.pyd
+*.so
 *.egg-info/
-dist/
 build/
-
-# Virtual environments
+dist/
 .venv/
 venv/
-env/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# Rust build artifacts
-pageforge-rs/target/
+# Rust
+target/
+mutants.out*/
 
-# IDE
+# Dashboard
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+.vercel/
+
+# Secrets and logs
+.env*
+*.pem
+*.log
+
+# Editors, tools and systems
 .vscode/
 .idea/
-
-# OS and System Files
+.agents/
+.claude/
 .DS_Store
 Thumbs.db
-
-# Logs and Env files
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-.env
-.env.local
-.env*.local
-
-# Generated artifacts
-template.jsx
-
-# Agent configs
-.agents/
-
-# Test artifacts
-.pytest_cache/
-htmlcov/
-.coverage
-
-# Local-only documents
-research_journal/
-linkedin_post.md
-FORENSIC_ANALYSIS.md
-vLLM_paper.pdf
-.gitignore
-interview_prep.md
-
-# Dashboard build output
-dashboard/out/
-dashboard/.next/
-dashboard/RESPONSIVE_BREAKPOINTS.md
-dashboard/RESPONSIVENESS_FIXES.md
-dashboard/BEFORE_AFTER_ANALYSIS.md

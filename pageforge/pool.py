@@ -14,6 +14,7 @@ history with one kernel call per tensor instead of one per layer.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 import torch
@@ -21,9 +22,7 @@ import torch
 try:
     import _pageforge
 except ImportError as exc:  # pragma: no cover - exercised only without the extension
-    raise ImportError(
-        "Rust extension _pageforge is not built. Run: cd pageforge-rs && maturin develop --release"
-    ) from exc
+    raise ImportError("Rust extension _pageforge is not built. Run: uv sync --extra cpu, or --extra cu13") from exc
 
 
 @dataclass(frozen=True)
@@ -75,28 +74,70 @@ class PagedPool:
         shape = (n_pages, page_size, geometry.n_cols, geometry.head_dim)
         self.pool_k = torch.empty(shape, dtype=dtype, device=self.device)
         self.pool_v = torch.empty(shape, dtype=dtype, device=self.device)
-        self._next_seq_id = 0
+        self._open_steps: dict[int, int] = {}  # sequence -> step
+        self._in_flight: deque[tuple[int, torch.cuda.Event]] = deque()  # fences the GPU may not have passed
 
     @classmethod
     def for_model(cls, config, n_pages: int, page_size: int = 16, **kwargs) -> PagedPool:
         return cls(n_pages, page_size, KVGeometry.from_config(config), **kwargs)
 
-    # -- allocation -------------------------------------------------------
+    # -- sequences and steps ------------------------------------------------
+    #
+    # The core also supports queueing a step before the previous one finishes. Here each step is submitted and closed
+    # in one go, once its forward pass has queued all its work. All work must be on torch's current stream: a fence is
+    # an event recorded there.
 
     def new_seq_id(self) -> int:
-        seq_id = self._next_seq_id
-        self._next_seq_id += 1
-        return seq_id
+        return self.allocator.create_seq()
 
-    def ensure_capacity(self, seq_id: int, n_tokens: int) -> list[int]:
-        """Grow ``seq_id`` to hold ``n_tokens``. Raises MemoryError if the pool is full."""
-        return self.allocator.ensure_capacity(seq_id, n_tokens)
+    def reserve(self, seq_id: int, n_new: int) -> list[int]:
+        """Open a step that adds ``n_new`` tokens to ``seq_id``, and return the pages it reads and writes.
+
+        If the pool is full this waits for the GPU to finish with freed pages, and raises MemoryError if that is not
+        enough. Nothing changes in that case.
+        """
+        self._retire()
+        while True:
+            try:
+                plan = self.allocator.reserve([(seq_id, n_new)])
+            except MemoryError:
+                if not self.quarantined_pages():
+                    raise
+                self._in_flight[0][1].synchronize()
+                self._retire()
+            else:
+                self._open_steps[seq_id] = plan.step
+                return plan.seqs[0][3]
+
+    def close_step(self, seq_id: int, commit: bool) -> None:
+        """End the open step of ``seq_id``, if any. Without ``commit`` the sequence is as it was before ``reserve``."""
+        step = self._open_steps.pop(seq_id, None)
+        if step is None:
+            return
+        # An aborted step may have queued work too, so it needs a fence as well.
+        fence = self.allocator.submit(step)
+        if self.device.type == "cuda":
+            self._in_flight.append((fence, torch.cuda.current_stream(self.device).record_event()))
+        else:
+            self.allocator.retire(fence)  # CPU work is finished when the call returns
+        (self.allocator.commit if commit else self.allocator.abort)(step)
 
     def free_seq(self, seq_id: int) -> list[int]:
+        """Drop a sequence and return its pages. They are reused once the GPU has finished with them."""
+        self.close_step(seq_id, commit=False)
         return self.allocator.free_seq(seq_id)
 
+    def _retire(self) -> None:
+        while self._in_flight and self._in_flight[0][1].query():
+            self.allocator.retire(self._in_flight.popleft()[0])
+
     def page_ids(self, seq_id: int) -> list[int]:
+        """Pages holding the committed tokens of ``seq_id``."""
         return self.allocator.pages_for(seq_id)
+
+    def page_table(self, pages: list[int]) -> torch.Tensor:
+        """``pages`` as the int32 device tensor the kernels index with."""
+        return torch.tensor(pages, dtype=torch.int32, device=self.device)
 
     # -- accounting -------------------------------------------------------
 
@@ -105,7 +146,12 @@ class PagedPool:
         return self.allocator.total_pages()
 
     def free_pages(self) -> int:
-        return self.allocator.free_pages()
+        """Pages no sequence holds. ``reserve`` can use all of them, if need be after waiting for the GPU."""
+        return self.allocator.free_pages() + self.allocator.quarantined_pages()
+
+    def quarantined_pages(self) -> int:
+        """Pages no sequence holds that the GPU may still be using."""
+        return self.allocator.quarantined_pages()
 
     def used_pages(self) -> int:
         return self.allocator.used_pages()

@@ -4,7 +4,7 @@ Every number in the README, dashboard and case study comes from this file's
 output. Nothing here is computed from a formula unless the JSON key says so
 (``*_analytic``); everything else is measured on the device.
 
-    .venv/bin/python benchmarks/run_benchmarks.py
+    uv run python benchmarks/run_benchmarks.py
 
 Sections:
   parity      max |logit difference| vs DynamicCache over 50 greedy steps
@@ -22,7 +22,6 @@ import gc
 import json
 import platform
 import statistics
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -32,12 +31,13 @@ import _pageforge
 import torch
 from transformers import AutoTokenizer, DynamicCache, GPT2LMHeadModel, StaticCache
 
-from pageforge.cache import PagedKVCache
-from pageforge.kernels import gather_kv, scatter_kv_layer
-from pageforge.pool import PagedPool
+sys.path.insert(0, str(Path(__file__).parent))
+import gpu_record  # noqa: E402
 
-OUT = Path(__file__).parent / "results" / "results.json"
-DASHBOARD_COPY = Path(__file__).resolve().parents[1] / "dashboard" / "lib" / "measured" / "results.json"
+from pageforge.cache import PagedKVCache  # noqa: E402
+from pageforge.kernels import gather_kv, scatter_kv_layer  # noqa: E402
+from pageforge.pool import PagedPool  # noqa: E402
+
 PROMPT = "The quick brown fox jumps over the lazy dog"  # 9 GPT-2 tokens
 PAGE_SIZE = 16
 MAX_LEN = 512  # static pre-allocation length used as the baseline
@@ -48,20 +48,11 @@ def _versions() -> dict:
     import transformers
 
     props = torch.cuda.get_device_properties(0)
-    try:
-        driver = subprocess.run(
-            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        driver = "unknown"
     return {
         "gpu": props.name,
         "vram_gb": round(props.total_memory / 1e9, 2),
         "sm": f"sm_{props.major}{props.minor}",
-        "driver": driver,
+        "driver": gpu_record.nvidia_smi("driver_version")["driver_version"],
         "torch": torch.__version__,
         "torch_cuda": torch.version.cuda,
         "cupy": cupy.__version__,
@@ -301,17 +292,21 @@ def bench_allocator(cycles=500, seqs=16, pages_per_seq=8) -> dict:
     for _ in range(5):
         t0 = time.perf_counter()
         for _ in range(cycles):
-            for s in range(seqs):
-                pf.alloc_for_seq(s, pages_per_seq)
-            for s in range(seqs):
+            ids = [pf.create_seq() for _ in range(seqs)]
+            for s in ids:
+                step = pf.reserve([(s, pages_per_seq * PAGE_SIZE)]).step
+                fence = pf.submit(step)
+                pf.commit(step)
+                pf.retire(fence)
+            for s in ids:
                 pf.free_seq(s)
         best = min(best, time.perf_counter() - t0)
     pf.check_invariants()
     pages_moved = cycles * seqs * pages_per_seq * 2
     return {
-        "setup": f"{cycles} cycles x {seqs} sequences x {pages_per_seq} pages, alloc then free, best of 5, "
-        "called from Python",
-        "calls_per_s": cycles * seqs * 2 / best,
+        "setup": f"{cycles} cycles x {seqs} sequences x {pages_per_seq} pages, one committed step each, then "
+        "free, best of 5, called from Python",
+        "sequences_per_s": cycles * seqs / best,
         "pages_per_s": pages_moved / best,
         "leaked_pages": 512 - pf.free_pages(),
     }
@@ -341,11 +336,8 @@ def main() -> int:
             results[name] = r
         torch.cuda.empty_cache()
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
     # The dashboard deploys from dashboard/, so it gets its own copy.
-    DASHBOARD_COPY.parent.mkdir(parents=True, exist_ok=True)
-    DASHBOARD_COPY.write_text(json.dumps(results, indent=2) + "\n")
-    OUT.write_text(json.dumps(results, indent=2) + "\n")
+    gpu_record.save("results.json", results, dashboard=True)
     print(json.dumps(results, indent=2))
     return 0
 

@@ -1,0 +1,5 @@
+# Mutation testing of the allocator: `cargo mutants`. Every mutant must be caught by this crate's own unit tests or state
+# machine, without help from the simulator.
+examine_globs = ["src/**/*.rs"]
+# `cargo test` compiles neither file. The bindings are covered by tests/test_allocator.py, the proofs are run by Kani.
+exclude_globs = ["src/python.rs", "src/pool/proofs.rs"]
